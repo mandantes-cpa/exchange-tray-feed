@@ -63,6 +63,18 @@ Your rate address is that address plus `/v1/YOUR_KEY/rate`:
 https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev/v1/YOUR_KEY/rate
 ```
 
+### The status page
+
+Put `/status` in place of `/rate` to see the watched pairs and the time of the last check:
+
+```
+https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev/v1/YOUR_KEY/status
+```
+
+Open it when you want to know that the once-a-minute check still runs. It needs the key, like the
+rest of the address. If the last check is more than three minutes old, the page says the cron may be
+stopped. It reloads itself every 30 seconds while it is open.
+
 ### In the browser
 
 Cloudflare can build and deploy this repository for you. The key, the clicks and the secrets are
@@ -87,6 +99,7 @@ described step by step in [docs/deploy-in-the-browser.md](docs/deploy-in-the-bro
 | that address with a wrong key | `wrong key` (401) |
 | `…/v1/short/rate?from=USD&to=PHP` | `not found` (404): the key is under 16 characters |
 | `…/v1/YOUR_KEY/rate?from=USD&to=USD` | `from and to are the same currency` (400) |
+| `…/v1/YOUR_KEY/status` | A page with the watched pairs and the time of the last check. |
 
 A `404` with `rate: null` before the first check is normal: nothing is stored for the pair yet. One
 cron run, or one app connection, fills it in.

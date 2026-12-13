@@ -105,6 +105,7 @@ in a commit. It belongs in Cloudflare only.
 | --- | --- |
 | `https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev/` | A page saying the feed is running. |
 | `.../v1/YOUR_KEY/rate?from=USD&to=PHP` | `{"from":"USD","to":"PHP","rate":64.0812,"stamp":1797166922}` |
+| `.../v1/YOUR_KEY/status` | A page with the watched pairs and the time of the last check. If that time is more than three minutes old, the cron may be stopped. |
 | the same address with a wrong key | `wrong key` |
 | `.../v1/short/rate?from=USD&to=PHP` | `not found` (the key is under 16 characters) |
 

@@ -51,6 +51,15 @@ export function rateMessage(quote: Quote, previous: number | null): string {
  * again all leave storage and the apps alone: none of them is a new number.
  */
 export async function checkPair(pair: Pair, deps: Deps): Promise<Check> {
+  const result = await decide(pair, deps);
+  // The status page answers "is the cron running" from this, so it is written
+  // even when Wise refused: a failed check still happened.
+  deps.store.markChecked(pair, deps.now(), result.error ?? null);
+  return result;
+}
+
+/** The decision itself, without the record of when it was made. */
+async function decide(pair: Pair, deps: Deps): Promise<Check> {
   const previous = deps.store.quote(pair);
   let fresh: Quote;
   try {

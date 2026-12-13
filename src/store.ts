@@ -1,5 +1,20 @@
 import type { Pair, Quote } from "./wise";
 
+/** One watched pair, as the status page shows it. */
+export type Watched = {
+  pair: Pair;
+  /** When an app last asked for this pair, in Unix seconds. */
+  seen: number;
+  /** When the last check of this pair finished, in Unix seconds; 0 means never. */
+  checked: number;
+  /** Why the last check failed, or null when it worked. */
+  error: string | null;
+  /** The last rate accepted for this pair. */
+  rate: number | null;
+  /** When Wise made that rate. */
+  stamp: number | null;
+};
+
 /** What the monitor needs from storage. The Durable Object implements it. */
 export type Store = {
   /** The last rate accepted for a pair, or null when none was ever stored. */
@@ -10,6 +25,10 @@ export type Store = {
   pairs(): Pair[];
   /** Record that an app is watching this pair now. */
   touch(pair: Pair, now: number): void;
+  /** Record how a check of this pair ended, so the status page can show it. */
+  markChecked(pair: Pair, at: number, error: string | null): void;
+  /** Every watched pair with its rate and its last check. */
+  watched(): Watched[];
   /** Drop pairs nobody has asked for since `before`, with their rates. */
   forget(before: number): void;
   /** The currency list Wise published, with when it was read. */
@@ -17,7 +36,7 @@ export type Store = {
   writeCodes(list: string[], stamp: number): void;
 };
 
-/** The two-table SQLite shape both stores use. */
+/** The table shape both stores use. */
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS quote (
      pair TEXT PRIMARY KEY,
@@ -26,7 +45,9 @@ export const SCHEMA = [
    )`,
   `CREATE TABLE IF NOT EXISTS watched (
      pair TEXT PRIMARY KEY,
-     seen INTEGER NOT NULL
+     seen INTEGER NOT NULL,
+     checked INTEGER NOT NULL DEFAULT 0,
+     error TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS meta (
      key TEXT PRIMARY KEY,
@@ -34,10 +55,23 @@ export const SCHEMA = [
    )`,
 ];
 
+/**
+ * Columns added after a table was first created.
+ *
+ * A Worker that is already deployed keeps its tables, so `CREATE TABLE IF NOT
+ * EXISTS` cannot add a column. These run on every start and fail harmlessly on a
+ * fresh database.
+ */
+export const MIGRATIONS = [
+  "ALTER TABLE watched ADD COLUMN checked INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE watched ADD COLUMN error TEXT",
+];
+
 /** The same store in memory, for tests. */
 export function memoryStore(): Store {
   const quotes = new Map<string, Quote>();
   const seen = new Map<string, number>();
+  const checks = new Map<string, { at: number; error: string | null }>();
   let codes: { list: string[]; stamp: number } = { list: [], stamp: 0 };
   const keyOf = (pair: Pair) => `${pair.from}/${pair.to}`;
 
@@ -46,11 +80,27 @@ export function memoryStore(): Store {
     writeQuote: (quote) => void quotes.set(keyOf(quote), { ...quote }),
     pairs: () => [...seen.keys()].map(parseKey),
     touch: (pair, now) => void seen.set(keyOf(pair), now),
+    markChecked: (pair, at, error) => void checks.set(keyOf(pair), { at, error }),
+    watched: () =>
+      [...seen.entries()].map(([key, at]) => {
+        const pair = parseKey(key);
+        const quote = quotes.get(key) ?? null;
+        const check = checks.get(key);
+        return {
+          pair,
+          seen: at,
+          checked: check?.at ?? 0,
+          error: check?.error ?? null,
+          rate: quote?.rate ?? null,
+          stamp: quote?.stamp ?? null,
+        };
+      }),
     forget: (before) => {
       for (const [key, at] of seen) {
         if (at >= before) continue;
         seen.delete(key);
         quotes.delete(key);
+        checks.delete(key);
       }
     },
     codes: () => codes,

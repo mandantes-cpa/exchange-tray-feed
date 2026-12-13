@@ -9,8 +9,24 @@ import {
   syncAll,
   type Deps,
 } from "./monitor";
-import { SCHEMA, type Store } from "./store";
+import { MIGRATIONS, SCHEMA, type Store, type Watched } from "./store";
 import type { Pair, Quote } from "./wise";
+
+/** One watched pair, as the status page answers it. */
+export type StatusRow = {
+  pair: string;
+  seen: number;
+  checked: number;
+  error: string | null;
+  rate: number | null;
+  stamp: number | null;
+};
+
+export type StatusSnapshot = {
+  now: number;
+  connections: number;
+  pairs: StatusRow[];
+};
 
 /** One stored rate, as `/rate` answers it. */
 export type Snapshot = { from: string; to: string; rate: number | null; stamp?: number };
@@ -52,6 +68,15 @@ export class Rates extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     for (const statement of SCHEMA) this.sql.exec(statement);
+    // A table created before the status page lacks two columns; a fresh one has
+    // them, and these statements then fail and are ignored.
+    for (const statement of MIGRATIONS) {
+      try {
+        this.sql.exec(statement);
+      } catch {
+        // The column is already there.
+      }
+    }
   }
 
   /** One cron run: check each watched pair once. */
@@ -61,6 +86,23 @@ export class Rates extends DurableObject<Env> {
       console.log(`sync: ${result.changed} of ${result.checked} pairs changed`);
     }
     return result;
+  }
+
+  /** What the status page shows: the pairs, their rates and their last check. */
+  async status(): Promise<StatusSnapshot> {
+    const deps = this.deps();
+    return {
+      now: deps.now(),
+      connections: this.ctx.getWebSockets().length,
+      pairs: deps.store.watched().map((row: Watched) => ({
+        pair: `${row.pair.from}/${row.pair.to}`,
+        seen: row.seen,
+        checked: row.checked,
+        error: row.error,
+        rate: row.rate,
+        stamp: row.stamp,
+      })),
+    };
   }
 
   /** The latest rate for one pair, for `GET /v1/<key>/rate`. */
@@ -202,6 +244,38 @@ export class Rates extends DurableObject<Env> {
           keyOf(pair),
           at,
         );
+      },
+      markChecked(pair, at, error) {
+        sql.exec(
+          "UPDATE watched SET checked = ?, error = ? WHERE pair = ?",
+          at,
+          error,
+          keyOf(pair),
+        );
+      },
+      watched() {
+        return sql
+          .exec<{
+            pair: string;
+            seen: number;
+            checked: number;
+            error: string | null;
+            rate: number | null;
+            stamp: number | null;
+          }>(
+            `SELECT w.pair, w.seen, w.checked, w.error, q.rate, q.stamp
+               FROM watched w LEFT JOIN quote q ON q.pair = w.pair
+              ORDER BY w.pair`,
+          )
+          .toArray()
+          .map((row) => ({
+            pair: pairOf(row.pair),
+            seen: row.seen,
+            checked: row.checked,
+            error: row.error,
+            rate: row.rate,
+            stamp: row.stamp,
+          }));
       },
       forget(before) {
         sql.exec("DELETE FROM quote WHERE pair IN (SELECT pair FROM watched WHERE seen < ?)", before);

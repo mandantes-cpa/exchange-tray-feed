@@ -205,3 +205,29 @@ describe("the small rules", () => {
     expect(codes).toEqual(["PHP", "USD"]);
   });
 });
+
+describe("the record of the checks", () => {
+  it("notes when a check finished", async () => {
+    const d = deps(() => wiseBody(64.12));
+    await checkPair(PAIR, d);
+
+    const row = d.store.watched()[0];
+    expect(row?.pair).toEqual(PAIR);
+    expect(row?.checked).toBe(AT);
+    expect(row?.error).toBeNull();
+    expect(row?.rate).toBe(64.12);
+  });
+
+  it("notes why a check failed, and still notes when it happened", async () => {
+    const d = deps(() => {
+      throw new Error("the network is down");
+    });
+    const result = await checkPair(PAIR, d);
+
+    expect(result.changed).toBe(false);
+    const row = d.store.watched()[0];
+    expect(row?.checked).toBe(AT);
+    expect(row?.error).toBeTruthy();
+    expect(row?.rate).toBeNull();
+  });
+});

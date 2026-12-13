@@ -1,11 +1,12 @@
-import type { Env } from "./rates";
+import { statusPage } from "./page";
+import type { Env, StatusSnapshot } from "./rates";
 import { Rates, type Snapshot } from "./rates";
 
 export { Rates };
 export type { Env };
 
-/** `/v1/<key>/ws` for live updates, `/v1/<key>/rate` for one JSON answer. */
-const ROUTE = /^\/v1\/([A-Za-z0-9_-]{16,128})\/(ws|rate)$/;
+/** `/v1/<key>/ws` for live updates, `/v1/<key>/rate` for one answer, `/status` for a page. */
+const ROUTE = /^\/v1\/([A-Za-z0-9_-]{16,128})\/(ws|rate|status)$/;
 const CODE = /^[A-Z]{3}$/;
 
 export default {
@@ -44,14 +45,27 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (!secret) return answer(503, "feed key is not set");
   if (!sameSecret(route[1] ?? "", secret)) return answer(401, "wrong key");
 
+  const stub = env.RATES.getByName("rates");
+
+  // The status page: the watched pairs and when each was last checked, so the
+  // cron can be confirmed without Cloudflare's logs. It sits behind the same key
+  // as everything else, because the pairs are nobody else's business.
+  if (route[2] === "status") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return answer(405, "method not allowed");
+    }
+    const status: StatusSnapshot = await stub.status();
+    return new Response(statusPage(status), {
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+
   const from = (url.searchParams.get("from") ?? "").toUpperCase();
   const to = (url.searchParams.get("to") ?? "").toUpperCase();
   if (!CODE.test(from) || !CODE.test(to)) {
     return answer(400, "from and to must be three-letter currency codes");
   }
   if (from === to) return answer(400, "from and to are the same currency");
-
-  const stub = env.RATES.getByName("rates");
 
   if (route[2] === "rate") {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -86,6 +100,7 @@ export function sameSecret(given: string, secret: string): boolean {
   return difference === 0;
 }
 
+
 function answer(status: number, text: string): Response {
   return new Response(`${text}\n`, {
     status,
@@ -113,6 +128,7 @@ and tells the app when the rate changed.</p>
 <ul>
   <li>Live: <code>wss://&lt;this host&gt;/v1/&lt;key&gt;/ws?from=USD&amp;to=PHP</code></li>
   <li>One answer: <code>/v1/&lt;key&gt;/rate?from=USD&amp;to=PHP</code></li>
+  <li>Status of the cron and the watched pairs: <code>/v1/&lt;key&gt;/status</code></li>
 </ul>
 <p>A check runs once a minute while an app is connected. A rate that did not move is not
 written and not sent, so the app's readout changes only when the number changes.</p>
