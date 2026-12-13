@@ -50,7 +50,7 @@ export function statusPage(status: StatusSnapshot): string {
         <td class="number">${row.rate === null ? "—" : row.rate}</td>
         <td>${row.stamp ? fmtUtc(row.stamp) : "—"}</td>
         <td>${row.checked ? fmtUtc(row.checked) : "—"}</td>
-        <td>${state}${problem}</td>
+        <td class="state">${state}${problem}</td>
       </tr>`;
         })
         .join("\n")
@@ -91,7 +91,8 @@ export function statusPage(status: StatusSnapshot): string {
   td.pair { font-weight: 600; white-space: nowrap; }
   td.number { font-variant-numeric: tabular-nums; }
   td.empty { color: #555; padding: 1rem .6rem; }
-  div.error { color: #b3261e; font-size: .85rem; margin-top: .2rem; }
+  td.state { white-space: nowrap; }
+  div.error { color: #b3261e; font-size: .85rem; margin-top: .2rem; white-space: normal; }
   footer { margin-top: 1.6rem; color: #666; font-size: .85rem; }
 </style>
 </head>
