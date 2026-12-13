@@ -25,11 +25,25 @@ describe("the status page", () => {
 
     expect(body).toContain("USD/PHP");
     expect(body).toContain("64.0825");
-    expect(body).toContain("1 watched pair");
-    expect(body).toContain("1 app connected");
     expect(body).toContain("The cron is checking every minute");
-    expect(body).toContain("20 s ago");
+    expect(body).toContain("Last check 20 s ago · 1 app connected");
+    expect(body).toContain("As of");
     expect(body).toContain('http-equiv="refresh"');
+  });
+
+  it("names the pairs that are behind while the cron still runs", () => {
+    const body = statusPage({
+      now: NOW,
+      connections: 2,
+      pairs: [
+        WATCHING.pairs[0]!,
+        { ...WATCHING.pairs[0]!, pair: "EUR/USD", checked: NOW - 900 },
+        { ...WATCHING.pairs[0]!, pair: "USD/JPY", checked: NOW - 240 },
+      ],
+    });
+
+    expect(body).toContain("2 pairs behind");
+    expect(body).toContain("Their last check was 15 min ago · the newest was 20 s ago");
   });
 
   it("says the cron may be stopped when the last check is old", () => {
@@ -40,7 +54,8 @@ describe("the status page", () => {
     const body = statusPage(stale);
 
     expect(body).toContain("The cron may be stopped");
-    expect(body).toContain("no check for 15 min ago");
+    expect(body).toContain("Its last check was 15 min ago");
+    expect(body).toContain("class=\"verdict late\"");
   });
 
   it("shows why a check failed, with the text escaped", () => {
@@ -57,12 +72,30 @@ describe("the status page", () => {
   it("says so when no pair is watched", () => {
     const body = statusPage({ now: NOW, connections: 0, pairs: [] });
 
+    expect(body).toContain("Nothing to check yet");
     expect(body).toContain("No pair is watched");
-    expect(body).toContain("0 watched pairs");
-    expect(body).toContain("0 apps connected");
+    expect(body).not.toContain("<table");
+    expect(body).not.toContain('class="verdict');
   });
 
-  it("marks a pair that was never checked, and one without a rate", () => {
+  it("waits for the first check when none has been written down", () => {
+    const body = statusPage({
+      now: NOW,
+      connections: 2,
+      pairs: [
+        { pair: "USD/EUR", seen: NOW, checked: 0, error: null, rate: null, stamp: null },
+        { pair: "EUR/USD", seen: NOW, checked: 0, error: null, rate: null, stamp: null },
+      ],
+    });
+
+    expect(body).toContain("Waiting for the first check");
+    expect(body).toContain("The next cron run adds one");
+    expect(body).toContain("2 apps connected");
+    expect(body).toContain("not yet");
+    expect(body).toContain("none yet");
+  });
+
+  it("says the cron is fine when one pair is fresh and another has none yet", () => {
     const body = statusPage({
       now: NOW,
       connections: 2,
@@ -72,8 +105,18 @@ describe("the status page", () => {
       ],
     });
 
-    expect(body).toContain("never checked");
-    expect(body).toContain("2 watched pairs");
-    expect(body).toContain("2 apps connected");
+    expect(body).toContain("The cron is checking every minute");
+    expect(body).toContain("not yet");
+    expect(body).toContain("none yet");
+  });
+
+  it("groups thousands and keeps six decimals at most", () => {
+    const body = statusPage({
+      ...WATCHING,
+      pairs: [{ ...WATCHING.pairs[0]!, rate: 1234.5678 }, { ...WATCHING.pairs[0]!, pair: "USD/JPY", rate: 150.1 }],
+    });
+
+    expect(body).toContain("1,234.5678");
+    expect(body).toContain("150.1");
   });
 });
