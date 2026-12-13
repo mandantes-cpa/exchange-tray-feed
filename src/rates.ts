@@ -1,0 +1,238 @@
+import { DurableObject } from "cloudflare:workers";
+import {
+  checkPair,
+  codesFor,
+  errorMessage,
+  greet,
+  helloMessage,
+  codesMessage,
+  syncAll,
+  type Deps,
+} from "./monitor";
+import { SCHEMA, type Store } from "./store";
+import type { Pair, Quote } from "./wise";
+
+/** One stored rate, as `/rate` answers it. */
+export type Snapshot = { from: string; to: string; rate: number | null; stamp?: number };
+
+export interface Env {
+  /** The one Durable Object that holds every rate and every connection. */
+  RATES: DurableObjectNamespace<Rates>;
+  /** The secret part of every rate address. Set with `wrangler secret put FEED_KEY`. */
+  FEED_KEY?: string;
+}
+
+/** `USD/PHP`: one string per pair, so the tables need one column. */
+function keyOf(pair: Pair): string {
+  return `${pair.from}/${pair.to}`;
+}
+
+function pairOf(key: string): Pair {
+  const [from = "", to = ""] = key.split("/");
+  return { from, to };
+}
+
+function now(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * The monitor and the connection point, in one object.
+ *
+ * SQLite holds the last rate of each watched pair. The cron trigger calls
+ * `sync()` once a minute; a changed rate is written and sent to the apps
+ * watching that pair. Nothing is written and nothing is sent while a rate holds
+ * still. The WebSockets are accepted with `ctx.acceptWebSocket`, so the object
+ * sleeps while the apps wait and wakes only for a message or a change.
+ */
+export class Rates extends DurableObject<Env> {
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    for (const statement of SCHEMA) this.sql.exec(statement);
+  }
+
+  /** One cron run: check each watched pair once. */
+  async sync(): Promise<{ checked: number; changed: number }> {
+    const result = await syncAll(this.deps());
+    if (result.changed > 0) {
+      console.log(`sync: ${result.changed} of ${result.checked} pairs changed`);
+    }
+    return result;
+  }
+
+  /** The latest rate for one pair, for `GET /v1/<key>/rate`. */
+  async snapshot(pair: Pair): Promise<Snapshot> {
+    const stored = this.deps().store.quote(pair);
+    if (!stored) return { from: pair.from, to: pair.to, rate: null };
+    return { from: stored.from, to: stored.to, rate: stored.rate, stamp: stored.stamp };
+  }
+
+  /** A WebSocket handshake, forwarded here by the Worker after the key check. */
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const pair = {
+      from: (url.searchParams.get("from") ?? "").toUpperCase(),
+      to: (url.searchParams.get("to") ?? "").toUpperCase(),
+    };
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("expected a WebSocket upgrade\n", { status: 426 });
+    }
+
+    const deps = this.deps();
+    deps.store.touch(pair, deps.now());
+
+    // The first answer: the stored rate when it is fresh, otherwise one check.
+    let quote: Quote | null = null;
+    let failure: string | null = null;
+    try {
+      quote = await greet(pair, deps);
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+
+    let codes: string[] | null = null;
+    if (url.searchParams.get("codes") === "1") {
+      try {
+        codes = await codesFor(deps.store, deps.fetcher, deps.now());
+      } catch (error) {
+        console.log(`codes: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ pair: keyOf(pair) });
+    server.send(helloMessage(quote, pair, codes));
+    if (failure) server.send(errorMessage(failure));
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** The app asks for the currency list, or nothing else is expected of it. */
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string") return;
+    let parsed: { t?: unknown };
+    try {
+      parsed = JSON.parse(message) as { t?: unknown };
+    } catch {
+      return;
+    }
+    if (parsed.t !== "codes") return;
+    try {
+      const deps = this.deps();
+      const codes = await codesFor(deps.store, deps.fetcher, deps.now());
+      ws.send(codesMessage(codes));
+    } catch (error) {
+      ws.send(errorMessage(error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    // The runtime answers Close frames itself; this only keeps the handshake tidy.
+    if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
+      ws.close(code, reason);
+    } else {
+      ws.close();
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    ws.close(1011, "connection error");
+  }
+
+  private deps(): Deps {
+    return {
+      store: this.store(),
+      fetcher: fetch,
+      broadcast: (pair, message) => this.broadcast(pair, message),
+      now,
+    };
+  }
+
+  /** Send one message to the apps watching `pair`, and to nobody else. */
+  private broadcast(pair: Pair, message: string): void {
+    const key = keyOf(pair);
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as { pair?: string } | null;
+      if (attachment?.pair !== key) continue;
+      try {
+        ws.send(message);
+      } catch {
+        // A socket that has gone away is dropped by the runtime; one failed
+        // send must not stop the others.
+      }
+    }
+  }
+
+  /** The SQLite store, and the only place the tables are read or written. */
+  private store(): Store {
+    const sql = this.sql;
+    return {
+      quote(pair) {
+        const row = sql
+          .exec<{ rate: number; stamp: number }>(
+            "SELECT rate, stamp FROM quote WHERE pair = ?",
+            keyOf(pair),
+          )
+          .toArray()[0];
+        return row ? { from: pair.from, to: pair.to, rate: row.rate, stamp: row.stamp } : null;
+      },
+      writeQuote(quote) {
+        sql.exec(
+          `INSERT INTO quote (pair, rate, stamp) VALUES (?, ?, ?)
+           ON CONFLICT (pair) DO UPDATE SET rate = excluded.rate, stamp = excluded.stamp`,
+          keyOf(quote),
+          quote.rate,
+          quote.stamp,
+        );
+      },
+      pairs() {
+        return sql
+          .exec<{ pair: string }>("SELECT pair FROM watched")
+          .toArray()
+          .map((row) => pairOf(row.pair));
+      },
+      touch(pair, at) {
+        sql.exec(
+          `INSERT INTO watched (pair, seen) VALUES (?, ?)
+           ON CONFLICT (pair) DO UPDATE SET seen = excluded.seen`,
+          keyOf(pair),
+          at,
+        );
+      },
+      forget(before) {
+        sql.exec("DELETE FROM quote WHERE pair IN (SELECT pair FROM watched WHERE seen < ?)", before);
+        sql.exec("DELETE FROM watched WHERE seen < ?", before);
+      },
+      codes() {
+        const rows = sql
+          .exec<{ key: string; value: string }>(
+            "SELECT key, value FROM meta WHERE key IN ('codes', 'codes_at')",
+          )
+          .toArray();
+        const list = rows.find((row) => row.key === "codes")?.value;
+        const stamp = rows.find((row) => row.key === "codes_at")?.value;
+        try {
+          return { list: list ? (JSON.parse(list) as string[]) : [], stamp: Number(stamp) || 0 };
+        } catch {
+          return { list: [], stamp: 0 };
+        }
+      },
+      writeCodes(list, stamp) {
+        sql.exec(
+          `INSERT INTO meta (key, value) VALUES ('codes', ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+          JSON.stringify(list),
+        );
+        sql.exec(
+          `INSERT INTO meta (key, value) VALUES ('codes_at', ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+          String(stamp),
+        );
+      },
+    };
+  }
+}

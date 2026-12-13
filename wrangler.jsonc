@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "exchange-tray-feed",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // The monitor: one check a minute. With no app connected there is no pair to
+  // check, and the run costs one request and nothing else.
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  // One Durable Object holds every client connection and every stored rate.
+  "durable_objects": {
+    "bindings": [{ "name": "RATES", "class_name": "Rates" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Rates"] }],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  }
+}

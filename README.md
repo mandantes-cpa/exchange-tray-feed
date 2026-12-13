@@ -1,0 +1,167 @@
+# Exchange Tray rate feed
+
+**Cloudflare watches the rate. Exchange Tray waits.**
+
+This Worker is the backend of [Exchange Tray](https://github.com/mandantes-cpa/exchange-tray), the
+Windows 11 taskbar readout. It reads the Wise mid-market rate once a minute, and it tells the app
+when — and only when — the rate changes. The app never asks Wise itself.
+
+## How it works
+
+```
+cron (* * * * *)  ──▶  Worker  ──▶  Durable Object  ──▶  wise.com
+                                        │
+                                        ├─ SQLite: the last rate of each watched pair
+                                        └─ hibernating WebSockets ──▶  Exchange Tray
+```
+
+1. **A cron trigger runs every minute.** With no app connected there is no pair to check, so the
+   run costs one request and stops at once.
+2. **The Worker asks Wise** for each pair an app has asked for. It validates the answer: the pair
+   must be the one requested, the rate must be a positive number, and the sample must not be older
+   than the one already stored.
+3. **It compares the rate with the stored one.** A rate that did not move is not written and not
+   sent. Silence is the answer.
+4. **A changed rate is written to SQLite** and broadcast to the apps watching that pair, through a
+   Durable Object with hibernatable WebSockets. The Durable Object sleeps while nothing happens; a
+   client's keep-alive is answered by Cloudflare's runtime and does not wake it.
+
+Both halves speak one small protocol over `wss://`:
+
+| Direction | Message |
+| --- | --- |
+| app connects | `{"t":"hello","from":"USD","to":"PHP","rate":64.0812,"stamp":1797166922,"codes":[…]}` |
+| rate changed | `{"t":"rate","from":"USD","to":"PHP","rate":64.0933,"stamp":1797166982,"prev":64.0812}` |
+| app asks for the currency list | `{"t":"codes"}` → `{"t":"codes","list":[…]}` |
+| a problem | `{"t":"error","message":"Wise could not be reached"}` |
+
+`stamp` is Unix seconds; `prev` is the rate before this one, which is what the app's arrow points
+from.
+
+## Deploy it
+
+You need a free Cloudflare account. Two ways; the terminal one is shorter.
+
+### In the terminal
+
+```sh
+npm ci
+npx wrangler login                  # once
+npx wrangler secret put FEED_KEY    # paste a key: 16–128 letters, digits, - or _
+npx wrangler deploy
+```
+
+The last command prints the address:
+
+```
+https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev
+```
+
+Your rate address is that address plus `/v1/YOUR_KEY/rate`:
+
+```
+https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev/v1/YOUR_KEY/rate
+```
+
+### In the browser
+
+Cloudflare can build and deploy this repository for you. The key, the clicks and the secrets are
+described step by step in [docs/deploy-in-the-browser.md](docs/deploy-in-the-browser.md).
+
+### The key
+
+- At least 16 characters, at most 128. Letters, digits, `-` and `_` only.
+- The key in the address and the secret `FEED_KEY` must be the same text, in the same case.
+- It is a shared secret, not a user account: anybody with the address can read the rate and wake the
+  Worker. Treat it like a password in a URL.
+
+> If a Worker built from this repository asks for `FEED_KEY` as a secret, the key lives in Cloudflare
+> only. Never put it in `wrangler.jsonc`, in the README or in a commit.
+
+## Try it
+
+| Open | You should see |
+| --- | --- |
+| `https://…workers.dev/` | A short page saying the feed is running. |
+| `…/v1/YOUR_KEY/rate?from=USD&to=PHP` | `{"from":"USD","to":"PHP","rate":64.0812,"stamp":1797166922}` |
+| that address with a wrong key | `wrong key` (401) |
+| `…/v1/short/rate?from=USD&to=PHP` | `not found` (404): the key is under 16 characters |
+| `…/v1/YOUR_KEY/rate?from=USD&to=USD` | `from and to are the same currency` (400) |
+
+A `404` with `rate: null` before the first check is normal: nothing is stored for the pair yet. One
+cron run, or one app connection, fills it in.
+
+## Add it to Exchange Tray
+
+In the app, choose **Rate feed address...** and paste:
+
+```
+https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev/v1/YOUR_KEY/rate
+```
+
+The app turns that into the live connection on its own. The same address can go in
+`%APPDATA%\ExchangeTray\config.toml` as `feed_url`.
+
+## Cost
+
+The free plan covers this, with room to spare. The numbers for one app watching one pair:
+
+| Resource | Free plan | This feed |
+| --- | --- | --- |
+| Worker requests | 100,000/day | 1,440 cron runs + 1,440 Durable Object calls = 2,880/day |
+| CPU time | 10 ms/request | a few milliseconds: one JSON read and one comparison |
+| Durable Objects | SQLite only | one object, three small tables |
+| Durable Object storage | 5 GB | a few kilobytes |
+| Cron triggers | one a minute | one a minute |
+| WebSocket message | — | answered by the runtime unless it is for the object |
+
+Wise calls: one a minute per watched pair, at most. That is the same public endpoint and the same
+rate the app used to ask itself; nothing here is a faster cadence than before. A pair nobody has
+watched for a week is dropped from storage, and its Wise calls stop.
+
+## What it keeps
+
+| Table | Holds |
+| --- | --- |
+| `quote` | the last accepted rate of each pair, with its stamp |
+| `watched` | each pair an app has asked for, with when it was last seen |
+| `meta` | Wise's currency list and when it was read (a week) |
+
+Nothing else is stored. There is no logging of addresses, keys or rates beyond the Worker's own
+observability.
+
+## Limits
+
+- One rate per pair, no history.
+- A check every minute; a rate that moves twice within a minute is seen once.
+- A move smaller than the sixth significant digit is not a new number for the readout, so it is not
+  sent.
+- Wise's public feed is undocumented and may change. If it stops, the app keeps the last number and
+  marks it as out of date.
+
+## Development
+
+```sh
+npm ci
+npm run typecheck
+npm test          # 16 unit tests: the change rules, validation, the monitor run
+npm run dev       # local Worker on http://127.0.0.1:8787
+```
+
+The unit tests cover the rule the whole design rests on: a rate is written and announced only when it
+changed, a refusal from Wise changes nothing, and an older sample never moves the number backwards.
+
+For a local end-to-end run, put a key in `.dev.vars` (`FEED_KEY=…`) and start the Worker with
+`npx wrangler dev --test-scheduled`. Point Exchange Tray at
+`http://127.0.0.1:8787/v1/YOUR_KEY/rate`; the app accepts a plain `http://` address only for this
+machine. `curl "http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*"` runs one cron pass by hand.
+
+## Removal
+
+`npx wrangler delete` removes the Worker, and with it the Durable Object and its storage. Then remove
+the address from Exchange Tray.
+
+## License
+
+MIT — see [LICENSE](LICENSE). The rates are Wise's, under Wise's own terms. This project is not
+affiliated with Wise.
