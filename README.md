@@ -54,8 +54,15 @@ You need a free Cloudflare account. Two ways; the terminal one is shorter.
 npm ci
 npx wrangler login                  # once
 npx wrangler secret put FEED_KEY    # paste a key: 16–128 letters, digits, - or _
-npx wrangler deploy
+FEED_KEY=YOUR_KEY npm run deploy
 ```
+
+In PowerShell, set the key first: `$env:FEED_KEY = "YOUR_KEY"; npm run deploy`.
+
+`npm run deploy` uploads the Worker, then connects the way the app does and waits up to 150 s for
+one `checked` message. If no check comes, the command fails and says what to try. A cron that
+stopped after a trigger change is then caught at once, not fifteen minutes later. Without
+`FEED_KEY` the upload still happens, and the check says it was skipped.
 
 The last command prints the address:
 
