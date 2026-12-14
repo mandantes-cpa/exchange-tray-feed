@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  checkedMessage,
   checkPair,
   codesFor,
   errorMessage,
@@ -82,6 +83,10 @@ export class Rates extends DurableObject<Env> {
   /** One cron run: check each pair an open socket is watching once. */
   async sync(): Promise<{ checked: number; changed: number }> {
     const result = await syncAll(this.deps(), this.watching());
+    // Every run says so, even when no rate moved: the app needs a heartbeat to
+    // tell a quiet market from a stopped cron. It costs nothing extra, because
+    // the object is awake for this run and the message is a few bytes.
+    this.send(checkedMessage(now()));
     if (result.changed > 0) {
       console.log(`sync: ${result.changed} of ${result.checked} pairs changed`);
     }
@@ -144,10 +149,16 @@ export class Rates extends DurableObject<Env> {
       }
     }
 
+    // When this pair was last checked, so an app that connects while the cron is
+    // dead learns that checks are expected at all.
+    const row = deps.store
+      .watched()
+      .find((entry) => entry.pair.from === pair.from && entry.pair.to === pair.to);
+
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ pair: keyOf(pair) });
-    server.send(helloMessage(quote, pair, codes));
+    server.send(helloMessage(quote, pair, codes, row?.checked ?? 0));
     if (failure) server.send(errorMessage(failure));
 
     return new Response(null, { status: 101, webSocket: client });
@@ -207,15 +218,26 @@ export class Rates extends DurableObject<Env> {
 
   /** Send one message to the apps watching `pair`, and to nobody else. */
   private broadcast(pair: Pair, message: string): void {
-    const key = keyOf(pair);
+    this.send(message, pair);
+  }
+
+  /**
+   * Send one message to the open sockets, or to those watching `pair` only.
+   *
+   * A socket that has gone away is dropped by the runtime; one failed send must
+   * not stop the others.
+   */
+  private send(message: string, pair?: Pair): void {
+    const key = pair ? keyOf(pair) : null;
     for (const ws of this.ctx.getWebSockets()) {
-      const attachment = ws.deserializeAttachment() as { pair?: string } | null;
-      if (attachment?.pair !== key) continue;
+      if (key) {
+        const attachment = ws.deserializeAttachment() as { pair?: string } | null;
+        if (attachment?.pair !== key) continue;
+      }
       try {
         ws.send(message);
       } catch {
-        // A socket that has gone away is dropped by the runtime; one failed
-        // send must not stop the others.
+        // Ignored on purpose: see above.
       }
     }
   }

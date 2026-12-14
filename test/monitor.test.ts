@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { checkPair, codesFor, greet, syncAll, type Deps } from "../src/monitor";
+import {
+  checkedMessage,
+  checkPair,
+  codesFor,
+  greet,
+  helloMessage,
+  syncAll,
+  type Deps,
+} from "../src/monitor";
 import { memoryStore } from "../src/store";
 import { isSameRate, parseCodes, parseWise } from "../src/wise";
 
@@ -179,6 +187,24 @@ describe("the monitor", () => {
     const result = await syncAll({ ...d, now: () => AT + 7 * 24 * 3600 + 30 }, [PAIR]);
     expect(result).toEqual({ checked: 1, changed: 1 });
     expect(d.store.watched()).toHaveLength(1);
+  });
+
+  it("says a check happened even when no rate moved", () => {
+    expect(JSON.parse(checkedMessage(AT))).toEqual({ t: "checked", at: AT });
+  });
+
+  it("tells a new app that checks are expected, and when the last one was", () => {
+    const quote = { from: "USD", to: "PHP", rate: 64.12, stamp: AT };
+    expect(JSON.parse(helloMessage(quote, PAIR, null, AT))).toEqual({
+      t: "hello",
+      from: "USD",
+      to: "PHP",
+      rate: 64.12,
+      stamp: AT,
+      checked: AT,
+    });
+    // A pair never checked, or a feed that keeps no record, says nothing.
+    expect(JSON.parse(helloMessage(null, PAIR, null, 0))).not.toHaveProperty("checked");
   });
 
   it("greets a fresh client from storage without asking Wise", async () => {

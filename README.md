@@ -21,7 +21,8 @@ cron (* * * * *)  ──▶  Worker  ──▶  Durable Object  ──▶  wise.
    must be the one requested, the rate must be a positive number, and the sample must not be older
    than the one already stored.
 3. **It compares the rate with the stored one.** A rate that did not move is not written and not
-   sent. Silence is the answer.
+   sent. Every run still ends with one small `checked` message, so an app can tell a quiet market
+   from a stopped cron.
 4. **A changed rate is written to SQLite** and broadcast to the apps watching that pair, through a
    Durable Object with hibernatable WebSockets. The Durable Object sleeps while nothing happens; a
    client's keep-alive is answered by Cloudflare's runtime and does not wake it.
@@ -33,10 +34,15 @@ Both halves speak one small protocol over `wss://`:
 | app connects | `{"t":"hello","from":"USD","to":"PHP","rate":64.0812,"stamp":1797166922,"codes":[…]}` |
 | rate changed | `{"t":"rate","from":"USD","to":"PHP","rate":64.0933,"stamp":1797166982,"prev":64.0812}` |
 | app asks for the currency list | `{"t":"codes"}` → `{"t":"codes","list":[…]}` |
+| a check ran | `{"t":"checked","at":1797167042}` |
 | a problem | `{"t":"error","message":"Wise could not be reached"}` |
 
 `stamp` is Unix seconds; `prev` is the rate before this one, which is what the app's arrow points
 from.
+
+`checked` is sent after every cron run, whatever the rate did. It costs nothing extra: the object is
+already awake for the run, and the message is a few bytes. An app that hears no check for three
+minutes marks its number stale.
 
 ## Deploy it
 

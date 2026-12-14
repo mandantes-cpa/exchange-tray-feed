@@ -31,6 +31,16 @@ export type Check = {
   error?: string;
 };
 
+/**
+ * What every app is told after each cron run, whether or not a rate moved.
+ *
+ * Without it a flat market and a stopped cron look the same from the app, which
+ * would keep a live dot on a number nobody checks any more.
+ */
+export function checkedMessage(at: number): string {
+  return JSON.stringify({ t: "checked", at });
+}
+
 /** What an app is told when a rate changed: one line of JSON, no whitespace. */
 export function rateMessage(quote: Quote, previous: number | null): string {
   const message: Record<string, unknown> = {
@@ -137,14 +147,27 @@ export async function codesFor(store: Store, fetcher: typeof fetch, now: number)
   return list;
 }
 
-/** What a connecting app is told first: the stored rate, and the codes it asked for. */
-export function helloMessage(quote: Quote | null, pair: Pair, codes: string[] | null): string {
+/**
+ * What a connecting app is told first: the stored rate, the codes it asked for,
+ * and when this pair was last checked.
+ *
+ * `checked` says the feed sends a message per check. Without it an app that
+ * starts while the cron is dead has no way to know that checks exist at all, and
+ * would keep a live dot on a number nobody checks.
+ */
+export function helloMessage(
+  quote: Quote | null,
+  pair: Pair,
+  codes: string[] | null,
+  checked = 0,
+): string {
   const message: Record<string, unknown> = { t: "hello", from: pair.from, to: pair.to };
   if (quote) {
     message.rate = quote.rate;
     message.stamp = quote.stamp;
   }
   if (codes) message.codes = codes;
+  if (checked > 0) message.checked = checked;
   return JSON.stringify(message);
 }
 
