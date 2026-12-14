@@ -58,6 +58,19 @@ describe("the status page", () => {
     expect(body).toContain("class=\"verdict late\"");
   });
 
+  it("does not call the cron stopped when no app is connected", () => {
+    const body = statusPage({
+      now: NOW,
+      connections: 0,
+      pairs: [{ ...WATCHING.pairs[0]!, checked: NOW - 7200 }],
+    });
+
+    expect(body).toContain("No app is connected");
+    expect(body).toContain("The cron asks Wise nothing until an app connects");
+    expect(body).not.toContain("The cron may be stopped");
+    expect(body).not.toContain("pair-check late");
+  });
+
   it("shows why a check failed, with the text escaped", () => {
     const broken: StatusSnapshot = {
       ...WATCHING,

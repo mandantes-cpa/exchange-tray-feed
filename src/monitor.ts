@@ -87,14 +87,23 @@ async function decide(pair: Pair, deps: Deps): Promise<Check> {
 }
 
 /**
- * The cron run: check every watched pair, once each.
+ * The cron run: check each pair an app is watching now, once each.
  *
- * With no app connected there are no pairs, so this makes no request at all
- * and the run is over at once.
+ * `watching` is what the open sockets ask for. A pair with no socket is not
+ * checked at all, so with no app connected the run makes no request and ends at
+ * once. Each watched pair is marked as seen here, so a socket that stays open
+ * keeps its pair for as long as it asks for it; only a pair nobody has watched
+ * for a week is dropped.
  */
-export async function syncAll(deps: Deps): Promise<{ checked: number; changed: number }> {
-  deps.store.forget(deps.now() - KEEP_SECONDS);
-  const pairs = deps.store.pairs();
+export async function syncAll(
+  deps: Deps,
+  watching: Pair[],
+): Promise<{ checked: number; changed: number }> {
+  const at = deps.now();
+  // Two sockets may watch the same pair; it is still checked once per run.
+  const pairs = [...new Map(watching.map((pair) => [`${pair.from}/${pair.to}`, pair])).values()];
+  for (const pair of pairs) deps.store.touch(pair, at);
+  deps.store.forget(at - KEEP_SECONDS);
   let changed = 0;
   for (const pair of pairs) {
     const result = await checkPair(pair, deps);

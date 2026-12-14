@@ -79,9 +79,9 @@ export class Rates extends DurableObject<Env> {
     }
   }
 
-  /** One cron run: check each watched pair once. */
+  /** One cron run: check each pair an open socket is watching once. */
   async sync(): Promise<{ checked: number; changed: number }> {
-    const result = await syncAll(this.deps());
+    const result = await syncAll(this.deps(), this.watching());
     if (result.changed > 0) {
       console.log(`sync: ${result.changed} of ${result.checked} pairs changed`);
     }
@@ -185,6 +185,17 @@ export class Rates extends DurableObject<Env> {
     ws.close(1011, "connection error");
   }
 
+  /** The pairs the open sockets watch now, which is everything the cron checks. */
+  private watching(): Pair[] {
+    const pairs: Pair[] = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as { pair?: string } | null;
+      const pair = pairOf(attachment?.pair ?? "");
+      if (pair.from.length === 3 && pair.to.length === 3) pairs.push(pair);
+    }
+    return pairs;
+  }
+
   private deps(): Deps {
     return {
       store: this.store(),
@@ -230,12 +241,6 @@ export class Rates extends DurableObject<Env> {
           quote.rate,
           quote.stamp,
         );
-      },
-      pairs() {
-        return sql
-          .exec<{ pair: string }>("SELECT pair FROM watched")
-          .toArray()
-          .map((row) => pairOf(row.pair));
       },
       touch(pair, at) {
         sql.exec(

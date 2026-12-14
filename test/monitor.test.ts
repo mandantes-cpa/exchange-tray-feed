@@ -138,25 +138,47 @@ describe("the monitor", () => {
 
   it("checks each watched pair once per run", async () => {
     const d = deps(() => wiseBody(64.12));
-    d.store.touch({ from: "EUR", to: "USD" }, AT);
-    await syncAll(d);
+    await syncAll(d, [PAIR, { from: "EUR", to: "USD" }]);
     expect(d.asks()).toBe(2);
+  });
+
+  it("checks a pair once even when two sockets watch it", async () => {
+    const d = deps(() => wiseBody(64.12));
+    await syncAll(d, [PAIR, { ...PAIR }]);
+    expect(d.asks()).toBe(1);
   });
 
   it("does no work at all with no app connected", async () => {
     const d = deps(() => wiseBody(64.12));
-    d.store.forget(AT + 1);
-    const result = await syncAll(d);
+    const result = await syncAll(d, []);
     expect(result).toEqual({ checked: 0, changed: 0 });
     expect(d.asks()).toBe(0);
+  });
+
+  it("stops asking Wise as soon as no socket watches the pair", async () => {
+    const d = deps(() => wiseBody(64.12));
+    await syncAll(d, [PAIR]);
+    const asked = d.asks();
+
+    const idle = await syncAll({ ...d, now: () => AT + 60 }, []);
+    expect(idle).toEqual({ checked: 0, changed: 0 });
+    expect(d.asks()).toBe(asked);
+    expect(d.store.watched()[0]?.checked).toBe(AT);
   });
 
   it("drops a pair nobody has watched for a week", async () => {
     const d = deps(() => wiseBody(64.12));
     await checkPair(PAIR, d);
-    await syncAll({ ...d, now: () => AT + 7 * 24 * 3600 + 1 });
-    expect(d.store.pairs()).toHaveLength(0);
+    await syncAll({ ...d, now: () => AT + 7 * 24 * 3600 + 1 }, []);
+    expect(d.store.watched()).toHaveLength(0);
     expect(d.store.quote(PAIR)).toBeNull();
+  });
+
+  it("keeps a pair past the week while a socket still watches it", async () => {
+    const d = deps(() => wiseBody(64.12));
+    const result = await syncAll({ ...d, now: () => AT + 7 * 24 * 3600 + 30 }, [PAIR]);
+    expect(result).toEqual({ checked: 1, changed: 1 });
+    expect(d.store.watched()).toHaveLength(1);
   });
 
   it("greets a fresh client from storage without asking Wise", async () => {

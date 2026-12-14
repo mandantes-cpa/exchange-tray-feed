@@ -21,8 +21,6 @@ export type Store = {
   quote(pair: Pair): Quote | null;
   /** Store a rate that changed. Unchanged rates are never written. */
   writeQuote(quote: Quote): void;
-  /** Every pair a connected app has asked for. */
-  pairs(): Pair[];
   /** Record that an app is watching this pair now. */
   touch(pair: Pair, now: number): void;
   /** Record how a check of this pair ended, so the status page can show it. */
@@ -78,7 +76,6 @@ export function memoryStore(): Store {
   return {
     quote: (pair) => quotes.get(keyOf(pair)) ?? null,
     writeQuote: (quote) => void quotes.set(keyOf(quote), { ...quote }),
-    pairs: () => [...seen.keys()].map(parseKey),
     touch: (pair, now) => void seen.set(keyOf(pair), now),
     markChecked: (pair, at, error) => void checks.set(keyOf(pair), { at, error }),
     watched: () =>

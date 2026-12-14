@@ -67,6 +67,18 @@ function verdict(status: StatusSnapshot): Verdict {
   const { pairs, now } = status;
   const apps = `${status.connections} app${status.connections === 1 ? "" : "s"} connected`;
   const newest = pairs.reduce((best, row) => Math.max(best, row.checked), 0);
+  // Nothing is checked while no app is connected, so an old check is not a fault:
+  // the page must not call the cron stopped for doing exactly what it should.
+  if (status.connections === 0) {
+    return {
+      mood: "waiting",
+      line: "No app is connected",
+      detail:
+        newest === 0
+          ? "The cron asks Wise nothing until an app connects"
+          : `The cron asks Wise nothing until an app connects · last check ${ago(now - newest)}`,
+    };
+  }
   if (newest === 0) {
     return {
       mood: "waiting",
@@ -107,8 +119,9 @@ function verdict(status: StatusSnapshot): Verdict {
  * is what tells a healthy row from a late one. A failed check gets its own row
  * under the pair, so a long message cannot squeeze the columns.
  */
-function rowHtml(row: StatusSnapshot["pairs"][number], now: number): string {
-  const late = row.checked > 0 && now - row.checked > LATE;
+function rowHtml(row: StatusSnapshot["pairs"][number], now: number, watching: boolean): string {
+  // Without a socket the pair is not checked on purpose, so it is not behind.
+  const late = watching && row.checked > 0 && now - row.checked > LATE;
 
   const rateCell =
     row.rate === null
@@ -166,7 +179,7 @@ export function statusPage(status: StatusSnapshot): string {
           </tr>
         </thead>
         <tbody>
-          ${status.pairs.map((row) => rowHtml(row, now)).join("\n")}
+          ${status.pairs.map((row) => rowHtml(row, now, status.connections > 0)).join("\n")}
         </tbody>
       </table>`;
 
@@ -340,7 +353,7 @@ ${body}
 <ul class="notes">
   <li>Times are UTC. This page reloads itself every 30 seconds.</li>
   <li>A rate that did not move is not written and not sent.</li>
-  <li>The pair list is what a connected app asked for; a pair nobody has watched for a week is dropped.</li>
+  <li>A pair is checked while an app is connected to it; a pair nobody has watched for a week is dropped.</li>
 </ul>
 </body>
 </html>
