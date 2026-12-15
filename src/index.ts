@@ -5,8 +5,8 @@ import { Rates, type Snapshot } from "./rates";
 export { Rates };
 export type { Env };
 
-/** `/v1/<key>/ws` for live updates, `/v1/<key>/rate` for one answer, `/status` for a page. */
-const ROUTE = /^\/v1\/([A-Za-z0-9_-]{16,128})\/(ws|rate|status)$/;
+/** `/v1/<key>/ws` live, `/rate` one answer, `/register` mobile push, `/status` page. */
+const ROUTE = /^\/v1\/([A-Za-z0-9_-]{16,128})\/(ws|rate|status|register)$/;
 const CODE = /^[A-Z]{3}$/;
 
 export default {
@@ -57,6 +57,32 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     const status: StatusSnapshot = await stub.status();
     return new Response(statusPage(status), {
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+
+  // Mobile push registration. The pair/token arrive as JSON, not query params,
+  // so this is handled before the shared query-based from/to validation below.
+  if (route[2] === "register") {
+    if (request.method !== "POST") return answer(405, "method not allowed");
+    let body: { token?: unknown; from?: unknown; to?: unknown; platform?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return answer(400, "invalid JSON body");
+    }
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    const regFrom = (typeof body.from === "string" ? body.from : "").toUpperCase();
+    const regTo = (typeof body.to === "string" ? body.to : "").toUpperCase();
+    const platform = typeof body.platform === "string" ? body.platform.slice(0, 24) : "android";
+    if (token.length < 8 || token.length > 4096) return answer(400, "invalid token");
+    if (!CODE.test(regFrom) || !CODE.test(regTo)) {
+      return answer(400, "from and to must be three-letter currency codes");
+    }
+    if (regFrom === regTo) return answer(400, "from and to are the same currency");
+
+    await stub.registerDevice(token, regFrom, regTo, platform);
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
     });
   }
 

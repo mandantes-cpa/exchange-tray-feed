@@ -12,6 +12,7 @@ import {
 } from "./monitor";
 import { MIGRATIONS, SCHEMA, type Store, type Watched } from "./store";
 import type { Pair, Quote } from "./wise";
+import { sendFcmToDevices } from "./push";
 
 /** One watched pair, as the status page answers it. */
 export type StatusRow = {
@@ -37,6 +38,8 @@ export interface Env {
   RATES: DurableObjectNamespace<Rates>;
   /** The secret part of every rate address. Set with `wrangler secret put FEED_KEY`. */
   FEED_KEY?: string;
+  /** Full FCM service-account JSON for Android data push. Set via `wrangler secret put FCM_SERVICE_ACCOUNT`. */
+  FCM_SERVICE_ACCOUNT?: string;
 }
 
 /** `USD/PHP`: one string per pair, so the tables need one column. */
@@ -82,7 +85,21 @@ export class Rates extends DurableObject<Env> {
 
   /** One cron run: check each pair an open socket is watching once. */
   async sync(): Promise<{ checked: number; changed: number }> {
-    const result = await syncAll(this.deps(), this.watching());
+    // Open sockets (PC / extension) plus registered mobile devices. Phones hold
+    // no persistent socket, so without unioning device pairs a phone-only feed
+    // would see no watcher, poll no Wise pair, and have nothing to push.
+    const wsPairs = this.watching();
+    const devicePairs = this.store().devicePairs();
+    const seen = new Set<string>();
+    const interested: Pair[] = [];
+    for (const p of [...wsPairs, ...devicePairs]) {
+      const k = keyOf(p);
+      if (p.from.length === 3 && p.to.length === 3 && !seen.has(k)) {
+        seen.add(k);
+        interested.push(p);
+      }
+    }
+    const result = await syncAll(this.deps(), interested);
     // Every run says so, even when no rate moved: the app needs a heartbeat to
     // tell a quiet market from a stopped cron. It costs nothing extra, because
     // the object is awake for this run and the message is a few bytes.
@@ -115,6 +132,18 @@ export class Rates extends DurableObject<Env> {
     const stored = this.deps().store.quote(pair);
     if (!stored) return { from: pair.from, to: pair.to, rate: null };
     return { from: stored.from, to: stored.to, rate: stored.rate, stamp: stored.stamp };
+  }
+
+  /** Mobile push registration, forwarded from the authenticated /register route. */
+  async registerDevice(token: string, from: string, to: string, platform: string): Promise<{ ok: true }> {
+    const pair = { from, to };
+    const at = now();
+    const store = this.store();
+    store.upsertDevice(token, pair, platform || "android", at);
+    // Keep the pair in the cron's watched/retention set even with no open socket,
+    // so a phone-only user is still polled and pushed while its device is registered.
+    store.touch(pair, at);
+    return { ok: true };
   }
 
   /** A WebSocket handshake, forwarded here by the Worker after the key check. */
@@ -218,7 +247,43 @@ export class Rates extends DurableObject<Env> {
 
   /** Send one message to the apps watching `pair`, and to nobody else. */
   private broadcast(pair: Pair, message: string): void {
+    // Existing open-WebSocket fan-out (PC tray app / browser extension).
     this.send(message, pair);
+    // Registered Android devices have no open socket: deliver the same change
+    // over FCM. Fire-and-forget so push can never block or fail the monitor.
+    void this.pushToDevices(pair, message).catch((error) => {
+      console.log(`push: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
+  /** Deliver a rate-change message to registered FCM devices; prune dead tokens. */
+  private async pushToDevices(pair: Pair, message: string): Promise<void> {
+    const serviceAccountJson = this.env.FCM_SERVICE_ACCOUNT;
+    if (!serviceAccountJson) return; // push unconfigured; WS/rate/cron unaffected
+    const tokens = this.store().deviceTokensForPair(pair);
+    if (tokens.length === 0) return;
+
+    let data: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(message) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(parsed)) {
+        data[k] = v === null || v === undefined ? "" : String(v);
+      }
+    } catch {
+      return;
+    }
+
+    const result = await sendFcmToDevices({
+      serviceAccountJson,
+      tokens,
+      data,
+      fetcher: fetch,
+      log: (m) => console.log(m),
+    });
+    if (result.invalidTokens.length > 0) {
+      const store = this.store();
+      for (const token of result.invalidTokens) store.removeDevice(token);
+    }
   }
 
   /**
@@ -333,6 +398,36 @@ export class Rates extends DurableObject<Env> {
            ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
           String(stamp),
         );
+      },
+      upsertDevice(token, pair, platform, at) {
+        sql.exec(
+          `INSERT INTO device (token, pair, platform, last_seen, created)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (token) DO UPDATE SET
+             pair = excluded.pair,
+             platform = excluded.platform,
+             last_seen = excluded.last_seen`,
+          token,
+          keyOf(pair),
+          platform,
+          at,
+          at,
+        );
+      },
+      deviceTokensForPair(pair) {
+        return sql
+          .exec<{ token: string }>("SELECT token FROM device WHERE pair = ?", keyOf(pair))
+          .toArray()
+          .map((row) => row.token);
+      },
+      devicePairs() {
+        return sql
+          .exec<{ pair: string }>("SELECT DISTINCT pair FROM device")
+          .toArray()
+          .map((row) => pairOf(row.pair));
+      },
+      removeDevice(token) {
+        sql.exec("DELETE FROM device WHERE token = ?", token);
       },
     };
   }

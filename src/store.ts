@@ -32,6 +32,14 @@ export type Store = {
   /** The currency list Wise published, with when it was read. */
   codes(): { list: string[]; stamp: number };
   writeCodes(list: string[], stamp: number): void;
+  /** Register or refresh a mobile push token for a pair. */
+  upsertDevice(token: string, pair: Pair, platform: string, now: number): void;
+  /** All FCM tokens registered for one pair. */
+  deviceTokensForPair(pair: Pair): string[];
+  /** Distinct pairs that registered mobile devices watch. */
+  devicePairs(): Pair[];
+  /** Remove one push token (unregister or an invalid FCM token). */
+  removeDevice(token: string): void;
 };
 
 /** The table shape both stores use. */
@@ -50,6 +58,13 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (
      key TEXT PRIMARY KEY,
      value TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS device (
+     token TEXT PRIMARY KEY,
+     pair TEXT NOT NULL,
+     platform TEXT,
+     last_seen INTEGER NOT NULL,
+     created INTEGER NOT NULL
    )`,
 ];
 
@@ -70,6 +85,10 @@ export function memoryStore(): Store {
   const quotes = new Map<string, Quote>();
   const seen = new Map<string, number>();
   const checks = new Map<string, { at: number; error: string | null }>();
+  const devices = new Map<
+    string,
+    { pair: Pair; platform: string; last_seen: number; created: number }
+  >();
   let codes: { list: string[]; stamp: number } = { list: [], stamp: 0 };
   const keyOf = (pair: Pair) => `${pair.from}/${pair.to}`;
 
@@ -102,6 +121,34 @@ export function memoryStore(): Store {
     },
     codes: () => codes,
     writeCodes: (list, stamp) => void (codes = { list, stamp }),
+    upsertDevice: (token, pair, platform, now) => {
+      const existing = devices.get(token);
+      devices.set(token, {
+        pair: { ...pair },
+        platform,
+        last_seen: now,
+        created: existing?.created ?? now,
+      });
+    },
+    deviceTokensForPair: (pair) => {
+      const key = keyOf(pair);
+      return [...devices.entries()]
+        .filter(([, d]) => keyOf(d.pair) === key)
+        .map(([token]) => token);
+    },
+    devicePairs: () => {
+      const seenPairs = new Set<string>();
+      const out: Pair[] = [];
+      for (const d of devices.values()) {
+        const k = keyOf(d.pair);
+        if (!seenPairs.has(k)) {
+          seenPairs.add(k);
+          out.push({ ...d.pair });
+        }
+      }
+      return out;
+    },
+    removeDevice: (token) => void devices.delete(token),
   };
 }
 
