@@ -132,4 +132,37 @@ describe("the status page", () => {
     expect(body).toContain("1,234.5678");
     expect(body).toContain("150.1");
   });
+
+  it("counts a registered device as a watcher when no socket is connected", () => {
+    const body = statusPage({
+      now: NOW,
+      connections: 0,
+      devices: 2,
+      pairs: [{ ...WATCHING.pairs[0]!, checked: NOW - 20 }],
+    });
+
+    expect(body).toContain("The cron is checking every minute");
+    expect(body).toContain("Last check 20 s ago · 2 devices registered");
+    expect(body).not.toContain("No app is connected");
+  });
+
+  it("still reports a stopped cron for device-only watchers", () => {
+    const body = statusPage({
+      now: NOW,
+      connections: 0,
+      devices: 1,
+      pairs: [{ ...WATCHING.pairs[0]!, checked: NOW - 900 }],
+    });
+
+    expect(body).toContain("The cron may be stopped");
+    expect(body).toContain("1 device registered");
+    expect(body).not.toContain("No app is connected");
+  });
+
+  it("names both sockets and devices when both are present", () => {
+    const body = statusPage({ ...WATCHING, devices: 1 });
+
+    expect(body).toContain("1 app connected · 1 device registered");
+    expect(body).toContain("The cron is checking every minute");
+  });
 });

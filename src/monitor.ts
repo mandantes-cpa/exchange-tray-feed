@@ -22,6 +22,8 @@ export type Deps = {
 export const FRESH_SECONDS = 60;
 /** A pair nobody has watched for a week is dropped, with its rate. */
 export const KEEP_SECONDS = 7 * 24 * 3600;
+/** A device that has not registered or received a push in 30 days is dropped. */
+export const DEVICE_KEEP_SECONDS = 30 * 24 * 3600;
 /** Wise's currency list changes rarely; a week-old copy is still right. */
 export const CODES_SECONDS = 7 * 24 * 3600;
 
@@ -94,6 +96,23 @@ async function decide(pair: Pair, deps: Deps): Promise<Check> {
   deps.store.writeQuote(fresh);
   deps.broadcast(pair, rateMessage(fresh, previous ? previous.rate : null));
   return { changed: true, quote: fresh };
+}
+
+/**
+ * The pairs the cron must check: open socket pairs plus registered device
+ * pairs. Invalid codes are dropped and duplicates are checked once.
+ */
+export function watcherPairs(socketPairs: Pair[], devicePairs: Pair[]): Pair[] {
+  const seen = new Set<string>();
+  const interested: Pair[] = [];
+  for (const pair of [...socketPairs, ...devicePairs]) {
+    const key = `${pair.from}/${pair.to}`;
+    if (pair.from.length === 3 && pair.to.length === 3 && !seen.has(key)) {
+      seen.add(key);
+      interested.push(pair);
+    }
+  }
+  return interested;
 }
 
 /**

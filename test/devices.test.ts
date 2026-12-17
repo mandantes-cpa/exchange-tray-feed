@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { syncAll, type Deps } from "../src/monitor";
+import { DEVICE_KEEP_SECONDS, syncAll, watcherPairs, type Deps } from "../src/monitor";
 import { memoryStore } from "../src/store";
 import type { Pair } from "../src/wise";
 
@@ -39,18 +39,41 @@ describe("mobile device registration store", () => {
 
     s.removeDevice("tok-b");
     expect(s.deviceTokensForPair(PAIR)).toEqual(["tok-a"]);
+    expect(s.deviceCount()).toBe(2);
+  });
+
+  it("refreshes a device on push and drops old devices on prune", () => {
+    const s = memoryStore();
+    s.upsertDevice("tok-old", PAIR, "android", AT);
+    s.upsertDevice("tok-new", PAIR, "android", AT + 100);
+    expect(s.deviceCount()).toBe(2);
+
+    s.touchDevice("tok-old", AT + 200);
+    s.pruneDevices(AT + 150);
+    expect(s.deviceTokensForPair(PAIR)).toEqual(["tok-old"]);
+    expect(s.deviceCount()).toBe(1);
+    expect(DEVICE_KEEP_SECONDS).toBe(30 * 24 * 3600);
   });
 });
 
 describe("cron watcher set includes mobile devices", () => {
+  it("unions socket and device pairs once, dropping invalid codes", () => {
+    const socket: Pair = { from: "EUR", to: "USD" };
+    const device: Pair = { from: "GBP", to: "JPY" };
+    expect(
+      watcherPairs([socket, PAIR], [PAIR, device, { from: "US", to: "PHP" }]),
+    ).toEqual([socket, PAIR, device]);
+  });
+
   it("polls and broadcasts a device-only pair with no open WebSocket", async () => {
     const store = memoryStore();
     store.upsertDevice("tok-a", PAIR, "android", AT);
 
     // In the Durable Object, sync() unions open sockets (none here) with
-    // store.devicePairs() and passes that list to syncAll. That union is the
-    // contract under test: a phone-only pair must still be checked.
-    const devicePairs = store.devicePairs();
+    // store.devicePairs() through watcherPairs() and passes that list to
+    // syncAll. That union is the contract under test: a phone-only pair must
+    // still be checked.
+    const devicePairs = watcherPairs([], store.devicePairs());
     expect(devicePairs).toEqual([PAIR]);
 
     const { fetcher, asks } = fakeFetcher(64.12);

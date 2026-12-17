@@ -19,6 +19,8 @@ export type ServiceAccount = {
 };
 
 export type PushResult = {
+  /** Tokens FCM accepted for delivery; their last-seen time can be refreshed. */
+  deliveredTokens: string[];
   /** Tokens FCM explicitly reported as unregistered/not found; safe to delete. */
   invalidTokens: string[];
   /** A transient failure (network/429/5xx); the caller may keep tokens and retry later. */
@@ -150,18 +152,21 @@ export async function sendFcmToDevices(opts: {
   const log = opts.log ?? (() => {});
 
   const sa = parseServiceAccount(opts.serviceAccountJson);
-  if (!sa) return { invalidTokens: [], retry: false, configured: false };
-  if (tokens.length === 0) return { invalidTokens: [], retry: false, configured: true };
+  if (!sa) return { deliveredTokens: [], invalidTokens: [], retry: false, configured: false };
+  if (tokens.length === 0) {
+    return { deliveredTokens: [], invalidTokens: [], retry: false, configured: true };
+  }
 
   let accessToken: string;
   try {
     accessToken = await oauthToken(sa, fetcher);
   } catch (e) {
     log(`fcm oauth failed: ${e instanceof Error ? e.message : String(e)}`);
-    return { invalidTokens: [], retry: true, configured: true };
+    return { deliveredTokens: [], invalidTokens: [], retry: true, configured: true };
   }
 
   const url = `${FCM_HOST}/${encodeURIComponent(sa.project_id)}/messages:send`;
+  const deliveredTokens: string[] = [];
   const invalidTokens: string[] = [];
   let retry = false;
 
@@ -182,7 +187,10 @@ export async function sendFcmToDevices(opts: {
       continue;
     }
 
-    if (res.ok) continue;
+    if (res.ok) {
+      deliveredTokens.push(token);
+      continue;
+    }
 
     if (isInvalidToken(res.status, text)) {
       invalidTokens.push(token);
@@ -197,5 +205,5 @@ export async function sendFcmToDevices(opts: {
     }
   }
 
-  return { invalidTokens, retry, configured: true };
+  return { deliveredTokens, invalidTokens, retry, configured: true };
 }

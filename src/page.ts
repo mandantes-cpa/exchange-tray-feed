@@ -63,13 +63,23 @@ type Verdict = { mood: Mood; line: string; detail: string };
  *
  * The mood picks the tint, so a stopped cron is visible before any word is read.
  */
+function appLabel(connections: number, devices: number): string {
+  const apps = `${connections} app${connections === 1 ? "" : "s"} connected`;
+  const registered = `${devices} device${devices === 1 ? "" : "s"} registered`;
+  if (devices === 0) return apps;
+  if (connections === 0) return registered;
+  return `${apps} · ${registered}`;
+}
+
 function verdict(status: StatusSnapshot): Verdict {
   const { pairs, now } = status;
-  const apps = `${status.connections} app${status.connections === 1 ? "" : "s"} connected`;
+  const devices = status.devices ?? 0;
+  const watchers = status.connections + devices;
+  const apps = appLabel(status.connections, devices);
   const newest = pairs.reduce((best, row) => Math.max(best, row.checked), 0);
-  // Nothing is checked while no app is connected, so an old check is not a fault:
-  // the page must not call the cron stopped for doing exactly what it should.
-  if (status.connections === 0) {
+  // Nothing is checked while no app is connected or registered, so an old check
+  // is not a fault: the page must not call the cron stopped for doing what it should.
+  if (watchers === 0) {
     return {
       mood: "waiting",
       line: "No app is connected",
@@ -162,6 +172,7 @@ export function statusPage(status: StatusSnapshot): string {
   const empty = status.pairs.length === 0;
   const band = empty ? "" : bandHtml(verdict(status));
 
+  const watchers = status.connections + (status.devices ?? 0);
   const body = empty
     ? `<div class="empty">
         <p class="empty-line">Nothing to check yet</p>
@@ -179,7 +190,7 @@ export function statusPage(status: StatusSnapshot): string {
           </tr>
         </thead>
         <tbody>
-          ${status.pairs.map((row) => rowHtml(row, now, status.connections > 0)).join("\n")}
+          ${status.pairs.map((row) => rowHtml(row, now, watchers > 0)).join("\n")}
         </tbody>
       </table>`;
 

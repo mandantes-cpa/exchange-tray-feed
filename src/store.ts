@@ -38,8 +38,14 @@ export type Store = {
   deviceTokensForPair(pair: Pair): string[];
   /** Distinct pairs that registered mobile devices watch. */
   devicePairs(): Pair[];
+  /** Refresh a device's last-seen time after a successful push. */
+  touchDevice(token: string, now: number): void;
   /** Remove one push token (unregister or an invalid FCM token). */
   removeDevice(token: string): void;
+  /** Drop devices that have not been seen since `before`. */
+  pruneDevices(before: number): void;
+  /** How many push tokens are registered. */
+  deviceCount(): number;
 };
 
 /** The table shape both stores use. */
@@ -148,7 +154,17 @@ export function memoryStore(): Store {
       }
       return out;
     },
+    touchDevice: (token, now) => {
+      const existing = devices.get(token);
+      if (existing) devices.set(token, { ...existing, last_seen: now });
+    },
     removeDevice: (token) => void devices.delete(token),
+    pruneDevices: (before) => {
+      for (const [token, device] of devices) {
+        if (device.last_seen < before) devices.delete(token);
+      }
+    },
+    deviceCount: () => devices.size,
   };
 }
 

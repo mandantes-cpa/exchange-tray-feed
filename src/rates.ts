@@ -3,16 +3,18 @@ import {
   checkedMessage,
   checkPair,
   codesFor,
+  DEVICE_KEEP_SECONDS,
   errorMessage,
   greet,
   helloMessage,
   codesMessage,
   syncAll,
+  watcherPairs,
   type Deps,
 } from "./monitor";
 import { MIGRATIONS, SCHEMA, type Store, type Watched } from "./store";
 import type { Pair, Quote } from "./wise";
-import { sendFcmToDevices } from "./push";
+import { parseServiceAccount, sendFcmToDevices } from "./push";
 
 /** One watched pair, as the status page answers it. */
 export type StatusRow = {
@@ -27,6 +29,8 @@ export type StatusRow = {
 export type StatusSnapshot = {
   now: number;
   connections: number;
+  /** Registered push devices; absent in older callers and treated as zero. */
+  devices?: number;
   pairs: StatusRow[];
 };
 
@@ -88,17 +92,11 @@ export class Rates extends DurableObject<Env> {
     // Open sockets (PC / extension) plus registered mobile devices. Phones hold
     // no persistent socket, so without unioning device pairs a phone-only feed
     // would see no watcher, poll no Wise pair, and have nothing to push.
-    const wsPairs = this.watching();
-    const devicePairs = this.store().devicePairs();
-    const seen = new Set<string>();
-    const interested: Pair[] = [];
-    for (const p of [...wsPairs, ...devicePairs]) {
-      const k = keyOf(p);
-      if (p.from.length === 3 && p.to.length === 3 && !seen.has(k)) {
-        seen.add(k);
-        interested.push(p);
-      }
-    }
+    const store = this.store();
+    // Drop devices that stopped registering and never received a push for a
+    // month, so stale or fake tokens do not poll Wise forever.
+    store.pruneDevices(now() - DEVICE_KEEP_SECONDS);
+    const interested = watcherPairs(this.watching(), store.devicePairs());
     const result = await syncAll(this.deps(), interested);
     // Every run says so, even when no rate moved: the app needs a heartbeat to
     // tell a quiet market from a stopped cron. It costs nothing extra, because
@@ -116,6 +114,7 @@ export class Rates extends DurableObject<Env> {
     return {
       now: deps.now(),
       connections: this.ctx.getWebSockets().length,
+      devices: deps.store.deviceCount(),
       pairs: deps.store.watched().map((row: Watched) => ({
         pair: `${row.pair.from}/${row.pair.to}`,
         seen: row.seen,
@@ -136,6 +135,9 @@ export class Rates extends DurableObject<Env> {
 
   /** Mobile push registration, forwarded from the authenticated /register route. */
   async registerDevice(token: string, from: string, to: string, platform: string): Promise<{ ok: true }> {
+    // Push is optional. With no usable service account, registration is a no-op
+    // and must not add a device watcher for the cron to poll.
+    if (!parseServiceAccount(this.env.FCM_SERVICE_ACCOUNT)) return { ok: true };
     const pair = { from, to };
     const at = now();
     const store = this.store();
@@ -280,10 +282,10 @@ export class Rates extends DurableObject<Env> {
       fetcher: fetch,
       log: (m) => console.log(m),
     });
-    if (result.invalidTokens.length > 0) {
-      const store = this.store();
-      for (const token of result.invalidTokens) store.removeDevice(token);
-    }
+    const store = this.store();
+    const at = now();
+    for (const token of result.deliveredTokens) store.touchDevice(token, at);
+    for (const token of result.invalidTokens) store.removeDevice(token);
   }
 
   /**
@@ -426,8 +428,19 @@ export class Rates extends DurableObject<Env> {
           .toArray()
           .map((row) => pairOf(row.pair));
       },
+      touchDevice(token, at) {
+        sql.exec("UPDATE device SET last_seen = ? WHERE token = ?", at, token);
+      },
       removeDevice(token) {
         sql.exec("DELETE FROM device WHERE token = ?", token);
+      },
+      pruneDevices(before) {
+        sql.exec("DELETE FROM device WHERE last_seen < ?", before);
+      },
+      deviceCount() {
+        return (
+          sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM device").toArray()[0]?.count ?? 0
+        );
       },
     };
   }
