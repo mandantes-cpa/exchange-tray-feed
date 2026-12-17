@@ -11,21 +11,23 @@ when — and only when — the rate changes. The app never asks Wise itself.
 ```
 cron (* * * * *)  ──▶  Worker  ──▶  Durable Object  ──▶  wise.com
                                         │
-                                        ├─ SQLite: the last rate of each watched pair
-                                        └─ hibernating WebSockets ──▶  Exchange Tray
+                                        ├─ SQLite: rates, watched pairs and push devices
+                                        ├─ hibernating WebSockets ──▶  Exchange Tray
+                                        └─ optional FCM data push ──▶  Exchange Tray for Android
 ```
 
-1. **A cron trigger runs every minute.** With no app connected there is no pair to check, so the
-   run costs one request and stops at once.
-2. **The Worker asks Wise** for each pair an app has asked for. It validates the answer: the pair
-   must be the one requested, the rate must be a positive number, and the sample must not be older
-   than the one already stored.
+1. **A cron trigger runs every minute.** With no app connected and no registered push device there
+   is no pair to check, so the run costs one request and stops at once.
+2. **The Worker asks Wise** for each pair an app or registered device has asked for. It validates
+   the answer: the pair must be the one requested, the rate must be a positive number, and the
+   sample must not be older than the one already stored.
 3. **It compares the rate with the stored one.** A rate that did not move is not written and not
    sent. Every run still ends with one small `checked` message, so an app can tell a quiet market
    from a stopped cron.
 4. **A changed rate is written to SQLite** and broadcast to the apps watching that pair, through a
-   Durable Object with hibernatable WebSockets. The Durable Object sleeps while nothing happens; a
-   client's keep-alive is answered by Cloudflare's runtime and does not wake it.
+   Durable Object with hibernatable WebSockets. Registered Android devices also get an optional
+   data-only FCM push. The Durable Object sleeps while nothing happens; a client's keep-alive is
+   answered by Cloudflare's runtime and does not wake it.
 
 Both halves speak one small protocol over `wss://`:
 
@@ -44,6 +46,33 @@ from.
 already awake for the run, and the message is a few bytes. An app that hears no check for three
 minutes marks its number stale.
 
+### Android push (optional)
+
+The Android app can register an FCM token to receive the same rate-change message as a data-only
+push. The WebSocket protocol above is unchanged. Push is off unless the Worker secret
+`FCM_SERVICE_ACCOUNT` holds a Google service-account JSON for Firebase Cloud Messaging.
+
+Register a device:
+
+```http
+POST https://exchange-tray-feed.YOUR-SUBDOMAIN.workers.dev/v1/YOUR_KEY/register
+Content-Type: application/json
+
+{"token":"<fcm-registration-token>","from":"USD","to":"PHP","platform":"android"}
+```
+
+| Response | Meaning |
+| --- | --- |
+| `200 {"ok":true}` | Registered, or accepted without storing when push is not configured. |
+| `401 wrong key` | The key does not match `FEED_KEY`. |
+| `400` | Invalid JSON, token or currency codes, or `from` equals `to`. |
+| `405` | The method is not `POST`. |
+
+A registered pair is checked by cron even when no WebSocket is open. The FCM `data` payload mirrors
+the `rate` message, with every value as a string: `t=rate`, `from`, `to`, `rate`, `stamp`, and
+optional `prev`. There is no notification block. Invalid tokens are removed when FCM reports them
+unregistered. Devices are dropped after 30 days without registration or a successful push.
+
 ## Deploy it
 
 You need a free Cloudflare account. Two ways; the terminal one is shorter.
@@ -56,6 +85,16 @@ npx wrangler login                  # once
 npx wrangler secret put FEED_KEY    # paste a key: 16–128 letters, digits, - or _
 FEED_KEY=YOUR_KEY npm run deploy
 ```
+
+To enable Android push, add one optional secret before deploying:
+
+```sh
+npx wrangler secret put FCM_SERVICE_ACCOUNT   # paste the full Firebase service-account JSON
+```
+
+If `FCM_SERVICE_ACCOUNT` is missing or unusable, `/register` returns `{"ok":true}` without storing
+a device and the existing WebSocket, rate and cron behavior is unchanged. Never commit the
+service-account JSON.
 
 In PowerShell, set the key first: `$env:FEED_KEY = "YOUR_KEY"; npm run deploy`.
 
@@ -136,7 +175,7 @@ The free plan covers this, with room to spare. The numbers for one app watching 
 | --- | --- | --- |
 | Worker requests | 100,000/day | 1,440 cron runs + 1,440 Durable Object calls = 2,880/day |
 | CPU time | 10 ms/request | a few milliseconds: one JSON read and one comparison |
-| Durable Objects | SQLite only | one object, three small tables |
+| Durable Objects | SQLite only | one object, four small tables |
 | Durable Object storage | 5 GB | a few kilobytes |
 | Cron triggers | one a minute | one a minute |
 | WebSocket message | — | answered by the runtime unless it is for the object |
@@ -152,6 +191,7 @@ watched for a week is dropped from storage, and its Wise calls stop.
 | `quote` | the last accepted rate of each pair, with its stamp |
 | `watched` | each pair an app has asked for, with when it was last seen |
 | `meta` | Wise's currency list and when it was read (a week) |
+| `device` | registered FCM token, its pair, platform, when it was last seen and created |
 
 Nothing else is stored. There is no logging of addresses, keys or rates beyond the Worker's own
 observability.
@@ -170,12 +210,14 @@ observability.
 ```sh
 npm ci
 npm run typecheck
-npm test          # 16 unit tests: the change rules, validation, the monitor run
+npm test          # 47 unit tests: monitor, status, devices, /register and FCM push
 npm run dev       # local Worker on http://127.0.0.1:8787
 ```
 
 The unit tests cover the rule the whole design rests on: a rate is written and announced only when it
 changed, a refusal from Wise changes nothing, and an older sample never moves the number backwards.
+They also cover the device store and watcher union, `/register` validation, and FCM OAuth and
+delivery classification.
 
 For a local end-to-end run, put a key in `.dev.vars` (`FEED_KEY=…`) and start the Worker with
 `npx wrangler dev --test-scheduled`. Point Exchange Tray at
