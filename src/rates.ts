@@ -14,7 +14,7 @@ import {
 } from "./monitor";
 import { MIGRATIONS, SCHEMA, type Store, type Watched } from "./store";
 import type { Pair, Quote } from "./wise";
-import { parseServiceAccount, sendFcmToDevices } from "./push";
+import { parseServiceAccount, sendFcmToDevices, toFcmData } from "./push";
 
 /** One watched pair, as the status page answers it. */
 export type StatusRow = {
@@ -265,12 +265,9 @@ export class Rates extends DurableObject<Env> {
     const tokens = this.store().deviceTokensForPair(pair);
     if (tokens.length === 0) return;
 
-    let data: Record<string, string> = {};
+    let data: Record<string, string>;
     try {
-      const parsed = JSON.parse(message) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(parsed)) {
-        data[k] = v === null || v === undefined ? "" : String(v);
-      }
+      data = toFcmData(message);
     } catch {
       return;
     }
@@ -286,6 +283,11 @@ export class Rates extends DurableObject<Env> {
     const at = now();
     for (const token of result.deliveredTokens) store.touchDevice(token, at);
     for (const token of result.invalidTokens) store.removeDevice(token);
+    if (result.deliveredTokens.length > 0) {
+      console.log(
+        `fcm sent tokens=${result.deliveredTokens.length} invalid=${result.invalidTokens.length}`,
+      );
+    }
   }
 
   /**

@@ -68,10 +68,11 @@ Content-Type: application/json
 | `400` | Invalid JSON, token or currency codes, or `from` equals `to`. |
 | `405` | The method is not `POST`. |
 
-A registered pair is checked by cron even when no WebSocket is open. The FCM `data` payload mirrors
-the `rate` message, with every value as a string: `t=rate`, `from`, `to`, `rate`, `stamp`, and
-optional `prev`. There is no notification block. Invalid tokens are removed when FCM reports them
-unregistered. Devices are dropped after 30 days without registration or a successful push.
+A registered pair is checked by cron even when no WebSocket is open. The FCM `data` payload carries
+`t=rate`, `rate`, `stamp`, and optional `prev`, with every value as a string. It omits the reserved
+FCM keys `from` and `to`; the Android app uses its cached pair. There is no notification block.
+Invalid tokens are removed when FCM reports them unregistered. Devices are dropped after 30 days
+without registration or a successful push.
 
 ## Deploy it
 
@@ -210,14 +211,14 @@ observability.
 ```sh
 npm ci
 npm run typecheck
-npm test          # 47 unit tests: monitor, status, devices, /register and FCM push
+npm test          # 51 unit tests: monitor, status, devices, /register and FCM push
 npm run dev       # local Worker on http://127.0.0.1:8787
 ```
 
 The unit tests cover the rule the whole design rests on: a rate is written and announced only when it
 changed, a refusal from Wise changes nothing, and an older sample never moves the number backwards.
-They also cover the device store and watcher union, `/register` validation, and FCM OAuth and
-delivery classification.
+They also cover the device store and watcher union, `/register` validation, and FCM OAuth,
+delivery classification, and payload key filtering.
 
 For a local end-to-end run, put a key in `.dev.vars` (`FEED_KEY=…`) and start the Worker with
 `npx wrangler dev --test-scheduled`. Point Exchange Tray at

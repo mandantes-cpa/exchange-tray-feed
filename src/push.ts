@@ -33,6 +33,37 @@ const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const OAUTH_FALLBACK = "https://oauth2.googleapis.com/token";
 const FCM_HOST = "https://fcm.googleapis.com/v1/projects";
 
+/** FCM rejects these names in a data payload; "to" is avoided defensively too. */
+const FCM_RESERVED_DATA_KEYS = new Set([
+  "from",
+  "to",
+  "notification",
+  "message_type",
+  "message_id",
+  "registration_id",
+  "collapse_key",
+  "priority",
+  "content_available",
+  "delay_while_idle",
+  "time_to_live",
+  "restricted_package_name",
+  "data",
+]);
+
+/**
+ * Turn one rate message into the string-only FCM data map, dropping reserved
+ * keys. Invalid JSON throws so the caller can skip the send.
+ */
+export function toFcmData(rateMessageJson: string): Record<string, string> {
+  const parsed = JSON.parse(rateMessageJson) as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (FCM_RESERVED_DATA_KEYS.has(key)) continue;
+    out[key] = value === null || value === undefined ? "" : String(value);
+  }
+  return out;
+}
+
 let oauthCache: { iss: string; token: string; exp: number } | null = null;
 
 function b64url(bytes: Uint8Array): string {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseServiceAccount, sendFcmToDevices } from "../src/push";
+import { rateMessage } from "../src/monitor";
+import { parseServiceAccount, sendFcmToDevices, toFcmData } from "../src/push";
 
 type FetchCall = { url: string; init?: RequestInit };
 
@@ -155,5 +156,75 @@ describe("FCM data push", () => {
       retry: true,
       configured: true,
     });
+  });
+});
+
+const RESERVED_DATA_KEYS = [
+  "from",
+  "to",
+  "notification",
+  "message_type",
+  "message_id",
+  "registration_id",
+  "collapse_key",
+  "priority",
+  "content_available",
+  "delay_while_idle",
+  "time_to_live",
+  "restricted_package_name",
+  "data",
+];
+
+const QUOTE = { from: "USD", to: "PHP", rate: 64.12, stamp: 1765600000 };
+
+describe("FCM data mapping", () => {
+  it("drops reserved keys but keeps the rate fields as strings", () => {
+    const wire = rateMessage(QUOTE, 64.09);
+    const parsed = JSON.parse(wire) as Record<string, unknown>;
+    expect(parsed.from).toBe("USD");
+    expect(parsed.to).toBe("PHP");
+
+    const data = toFcmData(wire);
+    expect(data).toEqual({
+      t: "rate",
+      rate: "64.12",
+      stamp: "1765600000",
+      prev: "64.09",
+    });
+    expect(Object.values(data).every((value) => typeof value === "string")).toBe(true);
+    for (const key of RESERVED_DATA_KEYS) expect(data).not.toHaveProperty(key);
+  });
+
+  it("omits prev when the message has no previous rate", () => {
+    const data = toFcmData(rateMessage(QUOTE, null));
+    expect(data).toEqual({ t: "rate", rate: "64.12", stamp: "1765600000" });
+    expect(data).not.toHaveProperty("prev");
+    expect(Object.values(data).every((value) => typeof value === "string")).toBe(true);
+  });
+
+  it("strips every reserved key and keeps other fields as strings", () => {
+    const input: Record<string, unknown> = {
+      t: "rate",
+      rate: 64.12,
+      stamp: 1765600000,
+      extra: 7,
+      empty: null,
+    };
+    for (const key of RESERVED_DATA_KEYS) input[key] = "reserved-value";
+
+    const data = toFcmData(JSON.stringify(input));
+    expect(data).toEqual({
+      t: "rate",
+      rate: "64.12",
+      stamp: "1765600000",
+      extra: "7",
+      empty: "",
+    });
+    for (const key of RESERVED_DATA_KEYS) expect(data).not.toHaveProperty(key);
+    expect(Object.values(data).every((value) => typeof value === "string")).toBe(true);
+  });
+
+  it("throws on invalid JSON so the caller can skip the send", () => {
+    expect(() => toFcmData("{bad")).toThrow();
   });
 });
