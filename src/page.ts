@@ -162,8 +162,6 @@ function rowHtml(row: StatusSnapshot["pairs"][number], now: number, watching: bo
 }
 
 /**
- * The status page.
- *
  * Every line comes from what the cron wrote down, so a "Last check" column that
  * keeps moving is proof that the cron runs.
  */

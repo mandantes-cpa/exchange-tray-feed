@@ -54,17 +54,12 @@ describe("FCM data push", () => {
         data: { t: "rate" },
         fetcher,
       });
-      expect(result).toEqual({
-        deliveredTokens: [],
-        invalidTokens: [],
-        retry: false,
-        configured: false,
-      });
+      expect(result).toEqual({ deliveredTokens: [], invalidTokens: [] });
     }
     expect(fetched).toBe(0);
   });
 
-  it("sends data-only messages and classifies token and retry outcomes", async () => {
+  it("sends data-only messages and classifies token outcomes", async () => {
     const calls: FetchCall[] = [];
     const statuses: Record<string, [number, unknown]> = {
       "tok-good": [200, { name: "projects/exchange-tray-test/messages/1" }],
@@ -113,8 +108,6 @@ describe("FCM data push", () => {
     expect(result).toEqual({
       deliveredTokens: ["tok-good"],
       invalidTokens: ["tok-gone", "tok-bad"],
-      retry: true,
-      configured: true,
     });
 
     const oauthCalls = calls.filter((call) => call.url === "https://oauth2.example/token");
@@ -138,7 +131,7 @@ describe("FCM data push", () => {
     expect(sent.message.notification).toBeUndefined();
   });
 
-  it("keeps tokens and reports retry when OAuth fails", async () => {
+  it("reports no delivered or invalid tokens when OAuth fails", async () => {
     const fetcher = (async (input: string | URL | Request) => {
       expect(String(input)).toBe("https://oauth2.example/token");
       return new Response("down", { status: 500 });
@@ -150,12 +143,7 @@ describe("FCM data push", () => {
       data: { t: "rate" },
       fetcher,
     });
-    expect(result).toEqual({
-      deliveredTokens: [],
-      invalidTokens: [],
-      retry: true,
-      configured: true,
-    });
+    expect(result).toEqual({ deliveredTokens: [], invalidTokens: [] });
   });
 });
 

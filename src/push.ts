@@ -23,10 +23,6 @@ export type PushResult = {
   deliveredTokens: string[];
   /** Tokens FCM explicitly reported as unregistered/not found; safe to delete. */
   invalidTokens: string[];
-  /** A transient failure (network/429/5xx); the caller may keep tokens and retry later. */
-  retry: boolean;
-  /** False when FCM_SERVICE_ACCOUNT is missing or unreadable. */
-  configured: boolean;
 };
 
 const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
@@ -168,7 +164,7 @@ function isInvalidToken(status: number, body: string): boolean {
 
 /**
  * Send one data-only message to each FCM token. Never throws for per-token
- * delivery problems; reports tokens to prune and whether a retry is sensible.
+ * delivery problems; reports which tokens were delivered and which are dead.
  */
 export async function sendFcmToDevices(opts: {
   serviceAccountJson?: string;
@@ -182,24 +178,20 @@ export async function sendFcmToDevices(opts: {
   const fetcher = opts.fetcher ?? fetch;
   const log = opts.log ?? (() => {});
 
+  const deliveredTokens: string[] = [];
+  const invalidTokens: string[] = [];
   const sa = parseServiceAccount(opts.serviceAccountJson);
-  if (!sa) return { deliveredTokens: [], invalidTokens: [], retry: false, configured: false };
-  if (tokens.length === 0) {
-    return { deliveredTokens: [], invalidTokens: [], retry: false, configured: true };
-  }
+  if (!sa || tokens.length === 0) return { deliveredTokens, invalidTokens };
 
   let accessToken: string;
   try {
     accessToken = await oauthToken(sa, fetcher);
   } catch (e) {
     log(`fcm oauth failed: ${e instanceof Error ? e.message : String(e)}`);
-    return { deliveredTokens: [], invalidTokens: [], retry: true, configured: true };
+    return { deliveredTokens, invalidTokens };
   }
 
   const url = `${FCM_HOST}/${encodeURIComponent(sa.project_id)}/messages:send`;
-  const deliveredTokens: string[] = [];
-  const invalidTokens: string[] = [];
-  let retry = false;
 
   for (const token of tokens) {
     const message = { message: { token, android: { priority: "HIGH" }, data } };
@@ -214,7 +206,6 @@ export async function sendFcmToDevices(opts: {
       text = await res.text();
     } catch (e) {
       log(`fcm network error: ${e instanceof Error ? e.message : String(e)}`);
-      retry = true;
       continue;
     }
 
@@ -227,7 +218,6 @@ export async function sendFcmToDevices(opts: {
       invalidTokens.push(token);
       log("fcm reported an unregistered token; it will be pruned");
     } else if (res.status === 429 || res.status >= 500) {
-      retry = true;
       log(`fcm retryable status ${res.status}`);
     } else {
       // 401/403 or another 4xx: do not delete a possibly-valid token and do not
@@ -236,5 +226,5 @@ export async function sendFcmToDevices(opts: {
     }
   }
 
-  return { deliveredTokens, invalidTokens, retry, configured: true };
+  return { deliveredTokens, invalidTokens };
 }

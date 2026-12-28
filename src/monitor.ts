@@ -1,6 +1,6 @@
 import type { Pair, Quote } from "./wise";
 import { FeedError, fetchCodes, fetchQuote, isSameRate } from "./wise";
-import type { Store } from "./store";
+import { keyOf, type Store } from "./store";
 
 /**
  * The monitor: one decision per pair per run.
@@ -106,7 +106,7 @@ export function watcherPairs(socketPairs: Pair[], devicePairs: Pair[]): Pair[] {
   const seen = new Set<string>();
   const interested: Pair[] = [];
   for (const pair of [...socketPairs, ...devicePairs]) {
-    const key = `${pair.from}/${pair.to}`;
+    const key = keyOf(pair);
     if (pair.from.length === 3 && pair.to.length === 3 && !seen.has(key)) {
       seen.add(key);
       interested.push(pair);
@@ -130,7 +130,7 @@ export async function syncAll(
 ): Promise<{ checked: number; changed: number }> {
   const at = deps.now();
   // Two sockets may watch the same pair; it is still checked once per run.
-  const pairs = [...new Map(watching.map((pair) => [`${pair.from}/${pair.to}`, pair])).values()];
+  const pairs = [...new Map(watching.map((pair) => [keyOf(pair), pair])).values()];
   for (const pair of pairs) deps.store.touch(pair, at);
   deps.store.forget(at - KEEP_SECONDS);
   let changed = 0;

@@ -1,5 +1,15 @@
 import type { Pair, Quote } from "./wise";
 
+/** `USD/PHP`: one string per pair, so the tables need one column. */
+export function keyOf(pair: Pair): string {
+  return `${pair.from}/${pair.to}`;
+}
+
+export function pairOf(key: string): Pair {
+  const [from = "", to = ""] = key.split("/");
+  return { from, to };
+}
+
 /** One watched pair, as the status page shows it. */
 export type Watched = {
   pair: Pair;
@@ -96,7 +106,6 @@ export function memoryStore(): Store {
     { pair: Pair; platform: string; last_seen: number; created: number }
   >();
   let codes: { list: string[]; stamp: number } = { list: [], stamp: 0 };
-  const keyOf = (pair: Pair) => `${pair.from}/${pair.to}`;
 
   return {
     quote: (pair) => quotes.get(keyOf(pair)) ?? null,
@@ -105,7 +114,7 @@ export function memoryStore(): Store {
     markChecked: (pair, at, error) => void checks.set(keyOf(pair), { at, error }),
     watched: () =>
       [...seen.entries()].map(([key, at]) => {
-        const pair = parseKey(key);
+        const pair = pairOf(key);
         const quote = quotes.get(key) ?? null;
         const check = checks.get(key);
         return {
@@ -166,9 +175,4 @@ export function memoryStore(): Store {
     },
     deviceCount: () => devices.size,
   };
-}
-
-function parseKey(key: string): Pair {
-  const [from = "", to = ""] = key.split("/");
-  return { from, to };
 }

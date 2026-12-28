@@ -1,10 +1,8 @@
-import { handle, sameSecret } from "./handler";
+import { handle } from "./handler";
 import type { Env } from "./rates";
 import { Rates } from "./rates";
 
 export { Rates };
-export type { Env };
-export { handle, sameSecret };
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

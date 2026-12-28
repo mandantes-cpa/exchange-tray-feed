@@ -12,9 +12,9 @@ import {
   watcherPairs,
   type Deps,
 } from "./monitor";
-import { MIGRATIONS, SCHEMA, type Store, type Watched } from "./store";
+import { keyOf, MIGRATIONS, pairOf, SCHEMA, type Store, type Watched } from "./store";
 import type { Pair, Quote } from "./wise";
-import { parseServiceAccount, sendFcmToDevices, toFcmData } from "./push";
+import { sendFcmToDevices, toFcmData } from "./push";
 
 /** One watched pair, as the status page answers it. */
 export type StatusRow = {
@@ -44,16 +44,6 @@ export interface Env {
   FEED_KEY?: string;
   /** Full FCM service-account JSON for Android data push. Set via `wrangler secret put FCM_SERVICE_ACCOUNT`. */
   FCM_SERVICE_ACCOUNT?: string;
-}
-
-/** `USD/PHP`: one string per pair, so the tables need one column. */
-function keyOf(pair: Pair): string {
-  return `${pair.from}/${pair.to}`;
-}
-
-function pairOf(key: string): Pair {
-  const [from = "", to = ""] = key.split("/");
-  return { from, to };
 }
 
 function now(): number {
@@ -116,7 +106,7 @@ export class Rates extends DurableObject<Env> {
       connections: this.ctx.getWebSockets().length,
       devices: deps.store.deviceCount(),
       pairs: deps.store.watched().map((row: Watched) => ({
-        pair: `${row.pair.from}/${row.pair.to}`,
+        pair: keyOf(row.pair),
         seen: row.seen,
         checked: row.checked,
         error: row.error,
@@ -135,9 +125,6 @@ export class Rates extends DurableObject<Env> {
 
   /** Mobile push registration, forwarded from the authenticated /register route. */
   async registerDevice(token: string, from: string, to: string, platform: string): Promise<{ ok: true }> {
-    // Push is optional. With no usable service account, registration is a no-op
-    // and must not add a device watcher for the cron to poll.
-    if (!parseServiceAccount(this.env.FCM_SERVICE_ACCOUNT)) return { ok: true };
     const pair = { from, to };
     const at = now();
     const store = this.store();
@@ -155,10 +142,6 @@ export class Rates extends DurableObject<Env> {
       from: (url.searchParams.get("from") ?? "").toUpperCase(),
       to: (url.searchParams.get("to") ?? "").toUpperCase(),
     };
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("expected a WebSocket upgrade\n", { status: 426 });
-    }
-
     const deps = this.deps();
     deps.store.touch(pair, deps.now());
 

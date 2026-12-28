@@ -104,7 +104,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
 }
 
 /** Compare without letting the length of a guess show through byte by byte. */
-export function sameSecret(given: string, secret: string): boolean {
+function sameSecret(given: string, secret: string): boolean {
   if (given.length !== secret.length) return false;
   let difference = 0;
   for (let index = 0; index < given.length; index += 1) {
