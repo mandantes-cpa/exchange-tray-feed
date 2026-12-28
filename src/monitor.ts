@@ -39,8 +39,10 @@ export type Check = {
  * Without it a flat market and a stopped cron look the same from the app, which
  * would keep a live dot on a number nobody checks any more.
  */
-export function checkedMessage(at: number): string {
-  return JSON.stringify({ t: "checked", at });
+export function checkedMessage(at: number, error: string | null = null): string {
+  const message: Record<string, unknown> = { t: "checked", at };
+  if (error) message.error = error;
+  return JSON.stringify(message);
 }
 
 /** What an app is told when a rate changed: one line of JSON, no whitespace. */
@@ -63,6 +65,16 @@ export function rateMessage(quote: Quote, previous: number | null): string {
  * again all leave storage and the apps alone: none of them is a new number.
  */
 export async function checkPair(pair: Pair, deps: Deps): Promise<Check> {
+  // A 429 means Wise asked for a pause. Until it ends, do not ask Wise again:
+  // the run still counts as a check and keeps the stored reason.
+  const now = deps.now();
+  const until = deps.store.backoffUntil();
+  if (now < until) {
+    const key = keyOf(pair);
+    const why = deps.store.watched().find((entry) => keyOf(entry.pair) === key)?.error ?? "Wise rate limit";
+    deps.store.markChecked(pair, now, why);
+    return { changed: false, quote: deps.store.quote(pair), error: why };
+  }
   const result = await decide(pair, deps);
   // The status page answers "is the cron running" from this, so it is written
   // even when Wise refused: a failed check still happened.
@@ -77,6 +89,9 @@ async function decide(pair: Pair, deps: Deps): Promise<Check> {
   try {
     fresh = await fetchQuote(pair, deps.fetcher);
   } catch (error) {
+    if (error instanceof FeedError && error.retryAfter !== null) {
+      deps.store.setBackoffUntil(deps.now() + error.retryAfter);
+    }
     const message = error instanceof FeedError ? error.message : String(error);
     return { changed: false, quote: previous, error: message };
   }
@@ -179,6 +194,7 @@ export function helloMessage(
   pair: Pair,
   codes: string[] | null,
   checked = 0,
+  error: string | null = null,
 ): string {
   const message: Record<string, unknown> = { t: "hello", from: pair.from, to: pair.to };
   if (quote) {
@@ -187,6 +203,7 @@ export function helloMessage(
   }
   if (codes) message.codes = codes;
   if (checked > 0) message.checked = checked;
+  if (error) message.error = error;
   return JSON.stringify(message);
 }
 

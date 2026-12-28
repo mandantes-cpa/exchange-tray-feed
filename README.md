@@ -18,9 +18,12 @@ cron (* * * * *)  ──▶  Worker  ──▶  Durable Object  ──▶  wise.
 
 1. **A cron trigger runs every minute.** With no app connected and no registered push device there
    is no pair to check, so the run costs one request and stops at once.
-2. **The Worker asks Wise** for each pair an app or registered device has asked for. It validates
-   the answer: the pair must be the one requested, the rate must be a positive number, and the
-   sample must not be older than the one already stored.
+2. **The Worker asks Wise** for each pair an app or registered device has asked for. It tries
+   `api.wise.com/v1/rates/live` first, then `wise.com/rates/live`, then
+   `wise.com/rates/history+live`. It validates the answer: the pair must be the one requested,
+   the rate must be a positive number, and the sample must not be older than the one already
+   stored. A `429` answer from Wise starts a pause (`Retry-After` when Wise sends it, else five
+   minutes, at most fifteen) during which the Worker does not ask Wise again.
 3. **It compares the rate with the stored one.** A rate that did not move is not written and not
    sent. Every run still ends with one small `checked` message, so an app can tell a quiet market
    from a stopped cron.
@@ -36,15 +39,16 @@ Both halves speak one small protocol over `wss://`:
 | app connects | `{"t":"hello","from":"USD","to":"PHP","rate":64.0812,"stamp":1797166922,"codes":[…]}` |
 | rate changed | `{"t":"rate","from":"USD","to":"PHP","rate":64.0933,"stamp":1797166982,"prev":64.0812}` |
 | app asks for the currency list | `{"t":"codes"}` → `{"t":"codes","list":[…]}` |
-| a check ran | `{"t":"checked","at":1797167042}` |
+| a check ran | `{"t":"checked","at":1797167042}` (adds `"error":"Wise answered HTTP 429"` when the last check failed) |
 | a problem | `{"t":"error","message":"Wise could not be reached"}` |
 
 `stamp` is Unix seconds; `prev` is the rate before this one, which is what the app's arrow points
 from.
 
-`checked` is sent after every cron run, whatever the rate did. It costs nothing extra: the object is
-already awake for the run, and the message is a few bytes. An app that hears no check for three
-minutes marks its number stale.
+`checked` is sent after every cron run, whatever the rate did, with each pair's last check error
+when there is one. The `hello` message carries the same `error` when the last check failed. It costs
+nothing extra: the object is already awake for the run, and the message is a few bytes. An app that
+hears no check for three minutes marks its number stale.
 
 ### Android push (optional)
 
@@ -211,7 +215,7 @@ observability.
 ```sh
 npm ci
 npm run typecheck
-npm test          # 52 unit tests: monitor, status, devices, /register and FCM push
+npm test          # 55 unit tests: monitor, status, devices, /register and FCM push
 npm run dev       # local Worker on http://127.0.0.1:8787
 ```
 

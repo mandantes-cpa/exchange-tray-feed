@@ -42,6 +42,9 @@ export type Store = {
   /** The currency list Wise published, with when it was read. */
   codes(): { list: string[]; stamp: number };
   writeCodes(list: string[], stamp: number): void;
+  /** Unix seconds before which Wise must not be asked again; 0 when no wait. */
+  backoffUntil(): number;
+  setBackoffUntil(at: number): void;
   /** Register or refresh a mobile push token for a pair. */
   upsertDevice(token: string, pair: Pair, platform: string, now: number): void;
   /** All FCM tokens registered for one pair. */
@@ -106,6 +109,7 @@ export function memoryStore(): Store {
     { pair: Pair; platform: string; last_seen: number; created: number }
   >();
   let codes: { list: string[]; stamp: number } = { list: [], stamp: 0 };
+  let retryAt = 0;
 
   return {
     quote: (pair) => quotes.get(keyOf(pair)) ?? null,
@@ -136,6 +140,8 @@ export function memoryStore(): Store {
     },
     codes: () => codes,
     writeCodes: (list, stamp) => void (codes = { list, stamp }),
+    backoffUntil: () => retryAt,
+    setBackoffUntil: (at) => void (retryAt = at),
     upsertDevice: (token, pair, platform, now) => {
       const existing = devices.get(token);
       devices.set(token, {

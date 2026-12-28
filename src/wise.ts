@@ -18,19 +18,42 @@ export type Quote = {
 
 /** A refusal, or an answer that made no sense. The reason is shown as it is. */
 export class FeedError extends Error {
-  constructor(message: string) {
+  /** Seconds to wait before asking again after a 429, or null for no wait. */
+  readonly retryAfter: number | null;
+
+  constructor(message: string, retryAfter: number | null = null) {
     super(message);
     this.name = "FeedError";
+    this.retryAfter = retryAfter;
   }
 }
 
-// The site's own `wise.com/rates/...` endpoints answer a Worker with Cloudflare
-// error 1015 (rate limited), so the quote comes from the API host instead.
-const FEED = "https://api.wise.com/v1/rates/live";
+// The API host is asked first. The site's own `wise.com/rates/...` addresses are
+// fallbacks: they answer a Worker with Cloudflare error 1015 (rate limited) more
+// often, but another address can still work when one is refused.
+const RATE_ADDRESSES: ((pair: Pair) => string)[] = [
+  ({ from, to }) => `https://api.wise.com/v1/rates/live?source=${from}&target=${to}`,
+  ({ from, to }) => `https://wise.com/rates/live?source=${from}&target=${to}`,
+  ({ from, to }) =>
+    `https://wise.com/rates/history+live?source=${from}&target=${to}&length=1&resolution=hourly&unit=day`,
+];
 const CURRENCIES = "https://api.wise.com/v1/currencies";
 
-export function wiseUrl({ from, to }: Pair): string {
-  return `${FEED}?source=${from}&target=${to}`;
+/** The addresses tried for one pair, in order. */
+function wiseUrls(pair: Pair): string[] {
+  return RATE_ADDRESSES.map((address) => address(pair));
+}
+
+/** Seconds to wait after a 429: `Retry-After` when Wise sends it, else five minutes. */
+const BACKOFF_SECONDS = 300;
+const MAX_BACKOFF_SECONDS = 900;
+
+function retryAfterSeconds(header: string | null): number {
+  const seconds = Number(header);
+  if (header !== null && Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(MAX_BACKOFF_SECONDS, Math.max(60, Math.ceil(seconds)));
+  }
+  return BACKOFF_SECONDS;
 }
 
 type Sample = {
@@ -88,24 +111,42 @@ export function parseWise(body: unknown, pair: Pair): Quote {
   return { from: pair.from, to: pair.to, rate, stamp: Math.floor(newestAt / 1000) };
 }
 
-/** Ask Wise for one pair. This is the only rate call the Worker makes. */
+/**
+ * Ask Wise for one pair, trying each address in turn until one answers.
+ *
+ * A 429 on any address sets `retryAfter` on the error, so the monitor can wait
+ * instead of asking again a minute later.
+ */
 export async function fetchQuote(pair: Pair, fetcher: typeof fetch): Promise<Quote> {
-  let response: Response;
-  try {
-    response = await fetcher(wiseUrl(pair), { headers: { accept: "application/json" } });
-  } catch (error) {
-    throw new FeedError(`Wise could not be reached (${(error as Error).message})`);
+  let failure = new FeedError("Wise could not be reached");
+  let wait: number | null = null;
+  for (const url of wiseUrls(pair)) {
+    let response: Response;
+    try {
+      response = await fetcher(url, { headers: { accept: "application/json" } });
+    } catch (error) {
+      failure = new FeedError(`Wise could not be reached (${(error as Error).message})`);
+      continue;
+    }
+    if (!response.ok) {
+      if (response.status === 429) {
+        wait = Math.max(wait ?? 0, retryAfterSeconds(response.headers.get("retry-after")));
+      }
+      failure = new FeedError(`Wise answered HTTP ${response.status}`);
+      continue;
+    }
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      failure = new FeedError("Wise sent something that is not JSON");
+      continue;
+    }
+    // Wise answered with JSON: a wrong pair or a bad rate is not fixed by
+    // asking another address, so that refusal stands.
+    return parseWise(body, pair);
   }
-  if (!response.ok) {
-    throw new FeedError(`Wise answered HTTP ${response.status}`);
-  }
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new FeedError("Wise sent something that is not JSON");
-  }
-  return parseWise(body, pair);
+  throw new FeedError(failure.message, wait);
 }
 
 /** `api.wise.com/v1/currencies`: a JSON array of `{ "code": "AUD", ... }`. */

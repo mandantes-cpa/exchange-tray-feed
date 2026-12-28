@@ -89,9 +89,12 @@ export class Rates extends DurableObject<Env> {
     const interested = watcherPairs(this.watching(), store.devicePairs());
     const result = await syncAll(this.deps(), interested);
     // Every run says so, even when no rate moved: the app needs a heartbeat to
-    // tell a quiet market from a stopped cron. It costs nothing extra, because
+    // tell a quiet market from a stopped cron. Each pair gets its own last error,
+    // so the app can show why its rate is old. It costs nothing extra, because
     // the object is awake for this run and the message is a few bytes.
-    this.send(checkedMessage(now()));
+    for (const row of store.watched()) {
+      this.send(checkedMessage(now(), row.error), row.pair);
+    }
     if (result.changed > 0) {
       console.log(`sync: ${result.changed} of ${result.checked} pairs changed`);
     }
@@ -172,7 +175,7 @@ export class Rates extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ pair: keyOf(pair) });
-    server.send(helloMessage(quote, pair, codes, row?.checked ?? 0));
+    server.send(helloMessage(quote, pair, codes, row?.checked ?? 0, row?.error ?? null));
     if (failure) server.send(errorMessage(failure));
 
     return new Response(null, { status: 101, webSocket: client });
@@ -359,6 +362,19 @@ export class Rates extends DurableObject<Env> {
       forget(before) {
         sql.exec("DELETE FROM quote WHERE pair IN (SELECT pair FROM watched WHERE seen < ?)", before);
         sql.exec("DELETE FROM watched WHERE seen < ?", before);
+      },
+      backoffUntil() {
+        const row = sql
+          .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'backoff_until'")
+          .toArray()[0];
+        return Number(row?.value) || 0;
+      },
+      setBackoffUntil(at) {
+        sql.exec(
+          `INSERT INTO meta (key, value) VALUES ('backoff_until', ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+          String(at),
+        );
       },
       codes() {
         const rows = sql

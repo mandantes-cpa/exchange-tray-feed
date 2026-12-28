@@ -9,7 +9,7 @@ import {
   type Deps,
 } from "../src/monitor";
 import { memoryStore } from "../src/store";
-import { isSameRate, parseCodes, parseWise } from "../src/wise";
+import { fetchQuote, isSameRate, parseCodes, parseWise } from "../src/wise";
 
 const PAIR = { from: "USD", to: "PHP" };
 const AT = 1_765_600_000;
@@ -123,6 +123,59 @@ describe("the monitor", () => {
     expect(() => parseWise([], PAIR)).toThrow(/no timestamped sample/);
   });
 
+  it("uses the next Wise address when the first one fails", async () => {
+    const asked: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      asked.push(String(input));
+      if (asked.length === 1) return new Response("error code: 1015", { status: 429 });
+      return new Response(wiseBody(64.12), { headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const quote = await fetchQuote(PAIR, fetcher);
+    expect(quote.rate).toBe(64.12);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("api.wise.com/v1/rates/live");
+    expect(asked[1]).toContain("wise.com/rates/live");
+  });
+
+  it("backs off after a 429 instead of asking every minute", async () => {
+    let asks = 0;
+    const limited = deps(() => wiseBody(64.12));
+    await checkPair(PAIR, limited);
+    const clock = { now: AT + 60 };
+    const d = {
+      ...limited,
+      now: () => clock.now,
+      fetcher: (async () => {
+        asks += 1;
+        return new Response("error code: 1015", { status: 429 });
+      }) as unknown as typeof fetch,
+    };
+    const first = await checkPair(PAIR, d);
+    expect(first.error).toMatch(/HTTP 429/);
+    expect(d.store.backoffUntil()).toBe(AT + 60 + 300);
+    const afterFirst = asks;
+
+    clock.now += 60;
+    const waiting = await checkPair(PAIR, d);
+    expect(waiting.changed).toBe(false);
+    expect(asks).toBe(afterFirst);
+    // The error and the old rate stay as they were while waiting.
+    expect(d.store.watched()[0]?.error).toMatch(/HTTP 429/);
+    expect(d.store.quote(PAIR)?.rate).toBe(64.12);
+  });
+
+  it("honors a Retry-After header on a 429", async () => {
+    const fetcher = (async () =>
+      new Response("slow down", {
+        status: 429,
+        headers: { "retry-after": "120" },
+      })) as unknown as typeof fetch;
+    await expect(fetchQuote(PAIR, fetcher)).rejects.toMatchObject({
+      message: "Wise answered HTTP 429",
+      retryAfter: 120,
+    });
+  });
+
   it("keeps the stored rate when Wise refuses", async () => {
     const d = deps(() => wiseBody(64.12));
     await checkPair(PAIR, d);
@@ -200,6 +253,11 @@ describe("the monitor", () => {
 
   it("says a check happened even when no rate moved", () => {
     expect(JSON.parse(checkedMessage(AT))).toEqual({ t: "checked", at: AT });
+    expect(JSON.parse(checkedMessage(AT, "Wise answered HTTP 429"))).toEqual({
+      t: "checked",
+      at: AT,
+      error: "Wise answered HTTP 429",
+    });
   });
 
   it("tells a new app that checks are expected, and when the last one was", () => {
@@ -214,6 +272,9 @@ describe("the monitor", () => {
     });
     // A pair never checked, or a feed that keeps no record, says nothing.
     expect(JSON.parse(helloMessage(null, PAIR, null, 0))).not.toHaveProperty("checked");
+    expect(JSON.parse(helloMessage(quote, PAIR, null, AT, "Wise answered HTTP 429")).error).toBe(
+      "Wise answered HTTP 429",
+    );
   });
 
   it("greets a fresh client from storage without asking Wise", async () => {
