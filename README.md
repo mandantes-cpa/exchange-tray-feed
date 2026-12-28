@@ -211,7 +211,7 @@ observability.
 ```sh
 npm ci
 npm run typecheck
-npm test          # 51 unit tests: monitor, status, devices, /register and FCM push
+npm test          # 52 unit tests: monitor, status, devices, /register and FCM push
 npm run dev       # local Worker on http://127.0.0.1:8787
 ```
 
