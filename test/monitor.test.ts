@@ -101,6 +101,15 @@ describe("the monitor", () => {
     expect(JSON.parse(d.sent[0] ?? "{}").prev).toBe(64.12);
   });
 
+  it("reads the single live answer from api.wise.com", () => {
+    expect(parseWise({ source: "USD", target: "PHP", value: 64.25, time: AT * 1000 }, PAIR)).toEqual({
+      from: "USD",
+      to: "PHP",
+      rate: 64.25,
+      stamp: AT,
+    });
+  });
+
   it("refuses an answer for another pair", () => {
     expect(() => parseWise([{ source: "EUR", target: "USD", rate: 1.1, time: AT * 1000 }], PAIR)).toThrow(
       /not USD\/PHP/,

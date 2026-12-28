@@ -1,8 +1,8 @@
 /**
  * Wise's public rate feed.
  *
- * The site feed answers with one sample per minute for the last day, and the
- * newest sample is the live quote. No account and no token are needed.
+ * `api.wise.com/v1/rates/live` answers with the current live quote as one
+ * sample. No account and no token are needed.
  */
 
 export type Pair = { from: string; to: string };
@@ -24,11 +24,13 @@ export class FeedError extends Error {
   }
 }
 
-const FEED = "https://wise.com/rates/history+live";
+// The site's own `wise.com/rates/...` endpoints answer a Worker with Cloudflare
+// error 1015 (rate limited), so the quote comes from the API host instead.
+const FEED = "https://api.wise.com/v1/rates/live";
 const CURRENCIES = "https://api.wise.com/v1/currencies";
 
 export function wiseUrl({ from, to }: Pair): string {
-  return `${FEED}?source=${from}&target=${to}&length=1&resolution=hourly&unit=day`;
+  return `${FEED}?source=${from}&target=${to}`;
 }
 
 type Sample = {
